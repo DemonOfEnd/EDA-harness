@@ -1,0 +1,52 @@
+{
+  "electric": [
+    "vendor/electric/electric-9.08.1.jar",
+    "a4fabcedfb50cf8fb04d9e0f91be80c55c026f2f5c5b1214e493128f2b8e022c",
+    "https://ftp.gnu.org/gnu/electric/electric-9.08.1.jar"
+  ],
+  "ngspice": [
+    ".work/downloads/ngspice-47.tar.gz",
+    "894e649651f1838a14095e5a5439e7d3aa63e87ede14d283173fda4fcdef675f",
+    "https://downloads.sourceforge.net/project/ngspice/ng-spice-rework/47/ngspice-47.tar.gz"
+  ],
+  "sby": [
+    ".work/downloads/sby.tar.gz",
+    "fd53f9a3cb7b3c8fd6492aa50b3a563974d3dbd59761e55749438f7490812dd0",
+    "https://codeload.github.com/YosysHQ/sby/tar.gz/b21f778333efc1e7c33fe22b56d43f87e4f759d4"
+  ],
+  "eqy": [
+    ".work/downloads/eqy.tar.gz",
+    "4d24ab372c75ce2423d99f293a2944d33e2c3d623c3c2d04d06f5dd6534a3c67",
+    "https://codeload.github.com/YosysHQ/eqy/tar.gz/d35005d5a794d800484782baf840f8ccee88a649"
+  ],
+  "opensta": [
+    ".work/downloads/OpenSTA.tar.gz",
+    "2ed809844519f150da18195aeb9b833e0dd7c9a940a7ac7528a3996a9a2a870f",
+    "https://codeload.github.com/The-OpenROAD-Project/OpenSTA/tar.gz/a259399c861a807c2592f7097eafdc45338e234f"
+  ],
+  "swig": [
+    ".work/downloads/swig.tar.gz",
+    "7fec50b27deddab5455a9633780b6341eddfb96215a7619e93a76eb27178f653",
+    "https://downloads.sourceforge.net/project/swig/swig/swig-4.5.1/swig-4.5.1.tar.gz"
+  ],
+  "eigen": [
+    ".work/downloads/eigen.tar.gz",
+    "e9c326dc8c05cd1e044c71f30f1b2e34a6161a3b6ecf445d56b53ff1669e3dec",
+    "https://gitlab.com/libeigen/eigen/-/archive/5.0.1/eigen-5.0.1.tar.gz"
+  ],
+  "tcl": [
+    ".work/downloads/tcl-tk@8.tar.gz",
+    "14f9af32b1767ff718477a8f974ad03c34341097e6b43f4ce54644ee974e268e",
+    "https://downloads.sourceforge.net/project/tcl/Tcl/8.6.18/tcl8.6.18-src.tar.gz"
+  ],
+  "cudd": [
+    ".work/downloads/cudd.tar.gz",
+    "b8e966b4562c96a03e7fbea239729587d7b395d53cadcc39a7203b49cf7eeb69",
+    "https://github.com/davidkebo/cudd/releases/download/v3.0.0/cudd-3.0.0.tar.gz"
+  ],
+  "googletest": [
+    ".work/downloads/googletest.tar.gz",
+    "6e3191c1455468b3fc35a417fb565c1c5071aee1b7e7f85e30cf48a98d37d8b5",
+    "https://github.com/google/googletest/archive/refs/tags/v1.18.0.tar.gz"
+  ]
+}
