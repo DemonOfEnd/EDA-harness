@@ -1,0 +1,205 @@
+package eh.storage
+
+import eh.kernel.*
+import kotlinx.serialization.json.*
+import org.junit.jupiter.api.Assertions.*
+import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
+import java.nio.file.Files
+import java.nio.file.Path
+import java.util.concurrent.*
+
+private val policies = PolicySource { _, mode -> Policy(mode, listOf("nonempty")) }
+private const val quota = 32L * 1024 * 1024
+
+private fun Repository.fixture(project: String, base: String?, value: String): Revision {
+    val spec = Artifact("source", cas.put(value), "text/plain", "text", true)
+    val tech = Artifact("tech", cas.put("utf8"), "text/plain", "technology", true)
+    val graph = cas.graph(Graph(listOf(
+        Vertex("root", "module", "root"), Vertex("branch", "child", "entry"),
+        Vertex("leaf", "parameter", value.ifEmpty { "empty" })
+    ), listOf(Edge("root", "contains", "branch"), Edge("branch", "contains", "leaf"),
+        Edge("leaf", "uses", "root"))))
+    return Revision(project, base, "test", Technology("example", "1", tech.blob.hash), listOf(graph, spec, tech),
+        listOf(Transformation(listOf("source"), graph.name, "index", "1", Fidelity.PROJECTION, listOf("utf8"), listOf("format"))))
+}
+
+private fun Repository.verifier() = Verifier { rev, policy ->
+    val size = cas.text(rev.artifact("source").blob).length
+    val proof = Artifact("count", cas.put("length=$size"), "text/plain", "evidence")
+    val check = Check("nonempty", if (size > 0) Outcome.PASS else Outcome.FAIL, "jvm", "17", buildJsonObject {},
+        if (size > 0) emptyList() else listOf(Diagnostic("empty", "Empty source", Severity.ERROR)), listOf(proof),
+        observation = "length=$size")
+    Evidence(rev.hash(), rev.artifacts.associate { it.name to it.blob.hash }, rev.technology, policy, policy.hash(), listOf(check))
+}
+
+private fun Repository.publish(token: String, value: String, base: String? = null, block: () -> Unit = {}) =
+    mutate("demo", base, token, sha256(value), Mode.STANDARD, verifier()) {
+        block()
+        fixture("demo", base, value)
+    }
+
+/** Runs only in the child JVM created by the fault-injection test. */
+object CrashChild {
+    @JvmStatic fun main(args: Array<String>) {
+        Repository(Path.of(args[0]), quota, policies, { if (it.name == args[1]) Runtime.getRuntime().halt(73) }).use {
+            it.publish("second", "after", args[2])
+        }
+        error("Crash point was not reached")
+    }
+}
+
+class RepositoryTest {
+    @TempDir lateinit var root: Path
+
+    @Test fun historyRecoveryAndGraph() {
+        lateinit var first: Publication
+        lateinit var second: Publication
+        Repository(root, quota, policies).use { repo ->
+            repo.open("demo")
+            assertEquals("wal", repo.db.read { it.value("PRAGMA journal_mode") })
+            assertEquals("1", repo.db.read { it.value("PRAGMA foreign_keys") })
+            first = repo.publish("first", "one")
+            assertEquals(first, repo.publish("first", "one") { fail("Unexpected reexecution") })
+            assertEquals(Code.CONFLICT, assertThrows(HarnessFailure::class.java) { repo.publish("first", "two") }.code)
+            repo.checkpoint("demo", "start", first.revision)
+            second = repo.publish("second", "two", first.revision)
+            assertEquals(setOf("graph.ehg", "source"), repo.compare("demo", first.revision, second.revision).keys)
+            assertEquals(listOf("leaf"), repo.graph.changes("demo", 1, 2, 10))
+            assertEquals(listOf("root","branch","leaf"), repo.graph.traverse("demo", 1, "root", "leaf").path)
+            assertEquals(listOf("leaf","branch","root"), repo.graph.traverse("demo", 2, "leaf", "root", Direction.IN).path)
+            assertEquals(listOf("root","branch","leaf","root"), repo.graph.cycle("demo", 1, "root").first)
+            assertTrue(repo.graph.cycle("demo", 1, "root", "contains").first.isEmpty())
+            assertTrue(repo.graph.cycle("demo", 1, "root", budget = 1).second)
+            assertEquals("one", repo.graph.list("demo", 1, "parameter").single().label)
+            assertEquals("two", repo.graph.list("demo", 2, "parameter").single().label)
+            assertEquals(2, repo.memory.search("demo", "nonempty").size)
+            assertEquals(0, repo.memory.search("demo", "nonempty", Technology("example", "2", sha256("t"))).size)
+            assertEquals(2L, repo.rebuild("demo"))
+            assertEquals("one", repo.graph.list("demo", 1, "parameter").single().label)
+            repo.open("separate")
+            assertEquals(Code.NOT_FOUND, assertThrows(HarnessFailure::class.java) { repo.reference("separate", first.proof) }.code)
+            val orphan = repo.cas.put("lost response")
+            assertEquals(1, repo.collect().first)
+            assertEquals(1, repo.collect(false).first)
+            assertThrows(HarnessFailure::class.java) { repo.cas.verify(orphan) }
+        }
+        Repository(root, quota, policies).use { repo ->
+            assertEquals(second, repo.publication("demo"))
+            val pub = repo.restore("demo", second.revision, "start", "restore", Mode.STANDARD, repo.verifier())
+            assertEquals(first.revision, repo.revision("demo").restoredFrom)
+            assertEquals(second.revision, repo.revision("demo").parent)
+            assertEquals(3L, pub.sequence)
+            assertEquals(3L, repo.integrity().revisions)
+            assertEquals("one", repo.graph.list("demo", 3, "parameter").single().label)
+        }
+    }
+
+    @Test fun rejectedCannotAdvanceOrWeaken() {
+        Repository(root, quota, policies).use { repo ->
+            repo.open("demo")
+            val good = repo.publish("first", "ok")
+            repeat(2) {
+                val failure = assertThrows(HarnessFailure::class.java) { repo.publish("bad", "", good.revision) }
+                assertEquals(Code.VERIFICATION_FAILED, failure.code)
+                assertFalse(repo.evidence("demo", failure.details!!["proof"]!!.jsonPrimitive.content).accepted())
+            }
+            assertEquals(1, repo.memory.search("demo", kind = MemoryKind.FAILURE).size)
+            val wrong = Verifier { rev, _ -> repo.verifier().verify(rev, Policy(Mode.QUICK, listOf("nonempty"))) }
+            assertEquals(Code.INTEGRITY, assertThrows(HarnessFailure::class.java) {
+                repo.mutate("demo", good.revision, "lie", sha256("a"), Mode.STANDARD, wrong) {
+                    repo.fixture("demo", good.revision, "a")
+                }
+            }.code)
+            assertEquals(Code.POLICY, assertThrows(HarnessFailure::class.java) {
+                repo.mutate("demo", good.revision, "sign", sha256("x"), Mode.SIGN_OFF, repo.verifier()) { error("input mutated") }
+            }.code)
+            assertTrue(repo.check("demo", good.revision, Mode.SIGN_OFF, repo.verifier()).accepted())
+            assertEquals(good, repo.publication("demo"))
+            assertEquals(1L, repo.integrity().revisions)
+        }
+    }
+
+    @Test fun twoWritersOneBase() {
+        Repository(root, quota, policies).use { repo ->
+            repo.open("demo")
+            val first = repo.publish("first", "before")
+            val gate = CyclicBarrier(2)
+            val pool = Executors.newFixedThreadPool(2)
+            try {
+                val results = (1..2).map { i ->
+                    pool.submit(Callable {
+                        try {
+                            repo.publish("writer$i", "v$i", first.revision) { gate.await(15, TimeUnit.SECONDS) }
+                            "PUBLISHED"
+                        } catch (e: HarnessFailure) { e.code.name }
+                    })
+                }.map { it.get(30, TimeUnit.SECONDS) }.sorted()
+                assertEquals(listOf("CONFLICT", "PUBLISHED"), results)
+                assertEquals(2L, repo.integrity().revisions)
+            } finally { pool.shutdownNow() }
+        }
+    }
+
+    @Test fun processDeathBeforeAndAfterCommit() {
+        Phase.entries.forEach { point ->
+            val dir = root.resolve(point.name)
+            val base = Repository(dir, quota, policies).use {
+                it.open("demo")
+                it.publish("first", "before").revision
+            }
+            val child = ProcessBuilder(Path.of(System.getProperty("java.home"),"bin","java").toString(),
+                "-Xmx192m", "-Djava.io.tmpdir=$dir", "-cp", System.getProperty("test.classpath"),
+                CrashChild::class.java.name, dir.toString(), point.name, base)
+                .redirectErrorStream(true).redirectOutput(dir.resolve("log").toFile()).start()
+            try {
+                assertTrue(child.waitFor(90, TimeUnit.SECONDS))
+                assertEquals(73, child.exitValue(), Files.readString(dir.resolve("log")))
+            } finally { child.destroyForcibly() }
+            Repository(dir, quota, policies).use { repo ->
+                val committed = point == Phase.AFTER_COMMIT
+                assertEquals(if (committed) 2L else 1L, repo.integrity().revisions)
+                val result = repo.publish("second", "after", base) { assertFalse(committed) }
+                assertEquals(2L, result.sequence)
+                assertEquals(base, repo.revision("demo").parent)
+                repo.collect(false)
+                assertEquals(2L, repo.integrity().revisions)
+            }
+        }
+    }
+
+    @Test fun corruptionAndWorkspaceBoundaries() {
+        Repository(root, quota, policies).use { repo ->
+            assertThrows(HarnessFailure::class.java) { Repository(root, quota, policies).close() }
+            listOf("../oops", "x/../y", "/absolute", "a\\b", "C:/users", "a//b").forEach { path ->
+                assertThrows(HarnessFailure::class.java) { repo.workspace.inside(path) }
+            }
+            if (root.fileSystem.supportedFileAttributeViews().contains("posix")) {
+                Files.createSymbolicLink(root.resolve("imports/trap"), root.resolve("harness.sqlite"))
+                assertThrows(HarnessFailure::class.java) { repo.workspace.importBytes("trap", 1024) }
+            }
+            repo.open("demo")
+            val pub = repo.publish("one", "before")
+            val source = repo.revision("demo").artifact("source").blob
+            assertArrayEquals("efo".toByteArray(), repo.cas.range(source, 1, 3))
+            val path = root.resolve("objects/${source.hash.take(2)}/${source.hash}")
+            Files.writeString(path, "beforX")
+            assertEquals(Code.INTEGRITY, assertThrows(HarnessFailure::class.java) { repo.cas.range(source, 0, 1) }.code)
+            assertThrows(HarnessFailure::class.java) { repo.integrity() }
+            assertThrows(HarnessFailure::class.java) { repo.publish("one", "before") }
+            Files.writeString(path, "")
+            assertThrows(HarnessFailure::class.java) { repo.publish("two", "after", pub.revision) }
+            assertEquals(pub, repo.publication("demo"))
+        }
+    }
+
+    @Test fun quotaAndInterruptedStaging() {
+        Workspace(root).use { ws ->
+            val cas = Cas(ws, 20)
+            assertThrows(HarnessFailure::class.java) { cas.put(ByteArray(21)) }
+            assertThrows(IllegalStateException::class.java) { cas.stream { it.write(1); error("interrupted write") } }
+            assertEquals(0L, cas.used)
+            assertEquals(0L, Files.list(ws.staging).use { it.count() })
+        }
+    }
+}
