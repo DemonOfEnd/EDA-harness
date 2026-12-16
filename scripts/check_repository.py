@@ -1,0 +1,96 @@
+#!/usr/bin/env python3
+"""Reject ignored paths even if staged with -f, unreviewed binaries and vendored Electric."""
+from __future__ import annotations
+
+import hashlib
+import pathlib
+import subprocess
+import sys
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+WRAPPER = "gradle/wrapper/gradle-wrapper.jar"
+WRAPPER_SHA = "81a82aaea5abcc8ff68b3dfcb58b3c3c429378efd98e7433460610fecd7ae45f"
+FORBIDDEN = [
+    "vendor/electric/source/com/sun/electric/Main.java", "vendor/electric/electric-9.08.1.jar",
+    "third_party/README.md", "third-party/eqy.py", "kernel/src/main/java/com/sun/electric/Foo.java",
+    "gradle/wrapper/other.jar", ".work/bin/yosys", "runtime/ngspice", "tools/sby", "lib/a.jar",
+    "build/libs/harness.jar", "storage/build/tmp/Foo.kt", "storage/build/gradle.lockfile",
+    ".gradle/caches/state.json", "docs/.cache/page.md", "scripts/__pycache__/x.pyc",
+    "benchmarks/artifacts/report.json", "docs/tmp/report.md", ".env", "test.sqlite-wal",
+    "harness/src/test/resources/corpus.jelib", "output.vcd", "download.tar.gz", "cache/.lock",
+]
+ALLOWED = [WRAPPER, "gradlew", "gradlew.bat", "gradle/wrapper/gradle-wrapper.properties",
+           "gradle/verification-metadata.xml", "kernel/src/main/kotlin/eh/kernel/Model.kt",
+           "scripts/fetch.py", "docs/operations/install.md", "storage/gradle.lockfile"]
+
+
+def git(*args: str, data: bytes = b"", codes: tuple[int, ...] = (0,)) -> bytes:
+    p = subprocess.run(["git", *args], input=data, stdout=subprocess.PIPE, cwd=ROOT, check=False)
+    if p.returncode not in codes:
+        raise SystemExit(f"git {args[0]} returned {p.returncode}")
+    return p.stdout
+
+
+def ignored(paths: list[str]) -> set[str]:
+    if not paths:
+        return set()
+    raw = git("check-ignore", "--no-index", "--stdin", "-z",
+              data=("\0".join(paths) + "\0").encode(), codes=(0, 1))
+    return set(filter(None, raw.decode().split("\0")))
+
+
+def scan() -> None:
+    failures = []
+    missing = set(FORBIDDEN) - ignored(FORBIDDEN)
+    blocked = ignored(ALLOWED)
+    if missing or blocked:
+        failures.append(f"ignore rule regression, leaked={sorted(missing)}, blocked={sorted(blocked)}")
+
+    paths = set()
+    blobs: dict[str, set[str]] = {}
+    commits = git("rev-list", "--all", "--reflog").decode().splitlines()
+    for ref in [*commits, "INDEX"]:
+        raw = git("ls-files", "-s", "-z") if ref == "INDEX" else git("ls-tree", "-r", "-z", ref)
+        for record in filter(None, raw.split(b"\0")):
+            meta, name = record.split(b"\t", 1)
+            mode, field2, field3 = meta.decode().split()
+            path = name.decode()
+            oid = field2 if ref == "INDEX" else field3
+            if mode not in {"100644", "100755"}:
+                failures.append(f"{ref} contains a link or submodule at {path}")
+                continue
+            paths.add(path)
+            blobs.setdefault(oid, set()).add(path)
+
+    for path in sorted(ignored(sorted(paths))):
+        failures.append(f"disallowed path in index or history: {path}")
+    if blobs:
+        data = git("cat-file", "--batch-check=%(objectname) %(objectsize)",
+                   data=("\n".join(blobs) + "\n").encode())
+        limit = 4 * 1024 * 1024
+        small = []
+        for line in data.decode().splitlines():
+            oid, size = line.split()
+            if int(size) > limit:
+                failures.append(f"oversized blob {oid} at {sorted(blobs[oid])}")
+            else:
+                small.append(oid)
+        for oid in small:
+            content = git("cat-file", "blob", oid)
+            if blobs[oid] == {WRAPPER}:
+                if hashlib.sha256(content).hexdigest() != WRAPPER_SHA:
+                    failures.append(f"unverified Gradle Wrapper JAR {oid}")
+            elif b"\0" in content[:8192] or content.startswith((b"PK\x03\x04", b"\x7fELF")):
+                failures.append(f"unexpected binary at {sorted(blobs[oid])}")
+            elif b"package com.sun.electric" in content and any(
+                    f.endswith((".java", ".kt")) for f in blobs[oid]):
+                failures.append(f"Electric source at {sorted(blobs[oid])}")
+
+    if failures:
+        sys.exit("\n".join(failures))
+    print(f"OK: {len(commits)} commits, index, {len(paths)} unique paths, {len(blobs)} blobs,"
+          f" {len(FORBIDDEN) + len(ALLOWED)} path checks")
+
+
+if __name__ == "__main__":
+    scan()
