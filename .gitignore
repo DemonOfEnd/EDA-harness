@@ -1,0 +1,13 @@
+.gradle/
+.kotlin/
+.work/
+build/
+out/
+.idea/
+*.iml
+.DS_Store
+vendor/electric/
+.engineering-harness/
+*.local.toml
+__pycache__/
+*.pyc
