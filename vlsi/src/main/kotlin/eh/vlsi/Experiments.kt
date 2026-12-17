@@ -37,7 +37,7 @@ class Experiments(
         ev.validate(candidate, policy)
         ensure(candidate.technology == base.technology && candidate.project == base.project &&
             (candidate == base || candidate.parent == base.hash()) && domain.intent(candidate) == intent &&
-            measurement == MeasuredDesign(intent, revision, proof, Ppa.from(ev)), Code.INTEGRITY) {
+            measurement == MeasuredDesign(intent, revision, proof, Ppa.from(ev, candidate)), Code.INTEGRITY) {
             "Cached measurement is inconsistent"
         }
         candidate.artifacts.forEach { repo.cas.verify(it.blob) }
@@ -58,7 +58,7 @@ class Experiments(
             }
             fail(code, "Inconclusive ${unresolved.name}", buildJsonObject { put("proof", ev.hash()) })
         }
-        val measured = MeasuredDesign(intent, candidate.hash(), ev.hash(), Ppa.from(ev))
+        val measured = MeasuredDesign(intent, candidate.hash(), ev.hash(), Ppa.from(ev, candidate))
         val result = repo.cas.json(measured)
         repo.db.write { c ->
             repo.attach(c, ctx.project, result.hash, "measurement", result)

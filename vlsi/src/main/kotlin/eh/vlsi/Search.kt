@@ -45,9 +45,9 @@ data class Ppa(val delayPs: Double, val powerUw: Double, val gateAreaLambda2: Do
     )
 
     companion object {
-        fun from(ev: Evidence): Ppa? {
+        fun from(ev: Evidence, candidate: Revision): Ppa? {
+            ev.validate(candidate, VlsiPolicies.forRevision(candidate, Mode.RESEARCH))
             if (!ev.accepted()) return null
-            ensure(ev.policy == VlsiPolicies.applicable("vlsi", Mode.RESEARCH, "layout.jelib" in ev.inputs), Code.INTEGRITY) { "Incorrect optimizer policy" }
             fun measure(check: String, key: String, unit: String): Double {
                 val value = ev.checks.single { it.name == check }.measurements[key]
                 ensure(value?.unit == unit, Code.INTEGRITY) { "Missing or incompatible $check.$key" }
