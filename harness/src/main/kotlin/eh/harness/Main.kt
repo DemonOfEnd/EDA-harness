@@ -23,6 +23,7 @@ class Options(args: Array<String>) {
     var electric = Path.of("vendor/electric/electric-9.08.1.jar").toAbsolutePath().normalize()
     var limits: Limits? = null
     var readOnly = false
+    var maxCandidates = 5
     val tools = mutableListOf<Path>()
 
     init {
@@ -35,6 +36,8 @@ class Options(args: Array<String>) {
                 "--tool-dir" -> tools.add(next())
                 "--limits" -> limits = Canonical.parse<Limits>(Files.readString(next()))
                 "--read-only" -> readOnly = true
+                "--max-candidates" -> maxCandidates = args.getOrNull(index++)?.toIntOrNull()?.takeIf { it in 2..64 }
+                    ?: fail(Code.INVALID_INPUT, "Candidate budget must be 2..64")
                 else -> fail(Code.INVALID_INPUT, "Unknown option $option")
             }
         }
@@ -116,7 +119,7 @@ private fun serve(gateway: Gateway, readOnly: Boolean, shutdown: CountDownLatch)
 
 fun main(args: Array<String>) {
     if ("--help" in args) {
-        System.err.println("engineering-harness [--workspace DIR] [--electric JAR] [--tool-dir DIR] [--limits FILE] [--read-only]")
+        System.err.println("engineering-harness [--workspace DIR] [--electric JAR] [--tool-dir DIR] [--limits FILE] [--max-candidates N] [--read-only]")
         return
     }
     val options = Options(args)

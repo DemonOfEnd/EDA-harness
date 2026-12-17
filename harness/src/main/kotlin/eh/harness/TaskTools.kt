@@ -13,19 +13,24 @@ class TaskTools(
     catalogue: List<Tool>,
     execute: (TaskContext, String, JsonObject) -> JsonObject
 ) : AutoCloseable {
-    private val operations = catalogue.filter { it.name in mutationOps + checks + setOf("optimize","experiment_run","benchmark_run") }
+    private val experiments = ExperimentTools(gateway)
+    private val queued = experiments.tools { name, args -> enqueue(name,args) }
+    private val operations = (catalogue + queued).filter { it.name in mutationOps + checks + setOf("optimize","experiment_run","benchmark_run") }
         .associateBy { it.name }
     private val params = operations.values.flatMap { it.fieldMap.entries }.associate { it.key to it.value } -
         setOf("project","idempotencyKey")
     private val runner = TaskEngine(gateway.repo, gateway.runner.governor, TaskHandler { ctx, name, input ->
         val arguments = buildJsonObject {
             put("project", ctx.project)
-            if (name in mutationOps) put("idempotencyKey", "task-${ctx.id}")
+            if ("idempotencyKey" in operations.getValue(name).fieldMap) put("idempotencyKey", "task-${ctx.id}")
             input.forEach { (k,v) -> put(k,v) }
         }
         ensure(operations.getValue(name).input.validate(arguments)) { "Task violates operation schema" }
         if (ctx.last == null) ctx.progress(1, buildJsonObject { put("stage","validated") })
-        val result = execute(ctx, name, arguments)
+        val result = when (name) {
+            "optimize", "experiment_run" -> experiments.execute(ctx,arguments)
+            else -> execute(ctx, name, arguments)
+        }
         if (name in checks && result["accepted"]?.jsonPrimitive?.boolean != true) {
             fail(Code.VERIFICATION_FAILED, "Required checks did not pass", result)
         }
@@ -42,7 +47,7 @@ class TaskTools(
         }
         val probe = buildJsonObject {
             put("project", a.string("project"))
-            if (op in mutationOps) put("idempotencyKey", a.string("idempotencyKey"))
+            if ("idempotencyKey" in operations.getValue(op).fieldMap) put("idempotencyKey", a.string("idempotencyKey"))
             decision?.let { put(it.field, it.options.first()) }
             params.forEach { (k,v) -> put(k,v) }
         }
@@ -53,7 +58,14 @@ class TaskTools(
             a["dependencies"]?.jsonArray?.map { it.jsonPrimitive.content }.orEmpty(), decision, a.int("retries",0))))
     }
 
-    val tools = listOf(
+    private fun enqueue(name: String, args: JsonObject) = submit(buildJsonObject {
+        put("project",args.string("project"))
+        put("idempotencyKey",args.string("idempotencyKey"))
+        put("operation",name)
+        put("arguments",JsonObject(args - setOf("project","idempotencyKey")))
+    })
+
+    val tools = queued + listOf(
         Tool("task_submit", "Queue a validated operation with optional prerequisites. Pin revision for checks. chooseGate defers a design decision.",
             listOf("operation","arguments","idempotencyKey"), mapOf(
                 "operation" to textField(options = operations.keys.sorted()),
