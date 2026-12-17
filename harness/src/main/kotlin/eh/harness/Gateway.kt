@@ -43,7 +43,7 @@ class Gateway(val repo: Repository, val runner: ProcessRunner, val options: Opti
     private fun domain(token: Cancellation) = VlsiDomain(repo, runner, options.electric, token)
     private fun budget() = Cancellation(governor.limits.taskSeconds)
 
-    private fun mutate(name: String, a: JsonObject, token: Cancellation = budget()): JsonElement {
+    private fun mutate(name: String, a: JsonObject, token: Cancellation = budget(), beforePublish: () -> Unit = token::check): JsonElement {
         val project = a.string("project")
         val key = a.string("idempotencyKey")
         val base = a.opt("base")
@@ -51,8 +51,8 @@ class Gateway(val repo: Repository, val runner: ProcessRunner, val options: Opti
         val vlsi = domain(token)
         val hash = Canonical.hash(listOf(name, Canonical.render(a)))
         val pub = if (name == "revision_restore") {
-            repo.restore(project, a.string("base"), a.string("checkpoint"), key, mode, vlsi, token::check)
-        } else repo.mutate(project, base, key, hash, mode, vlsi, token::check) { prior ->
+            repo.restore(project, a.string("base"), a.string("checkpoint"), key, mode, vlsi, beforePublish)
+        } else repo.mutate(project, base, key, hash, mode, vlsi, beforePublish) { prior ->
             when (name) {
                 "design_create" -> {
                     val spec = Intent(a.string("name"), Gate.valueOf(a.string("gate")), a.int("nWidth",3), a.int("pWidth",6),
@@ -183,7 +183,7 @@ class Gateway(val repo: Repository, val runner: ProcessRunner, val options: Opti
         }
     }
 
-    val tools = listOf(
+    private val primary = listOf(
         Tool("engine_capabilities", "Discover engines, gates, client features and execution limits.", emptyList(), emptyMap(),
             projectScoped = false) { capabilities() },
         Tool("project_open", "Open or initialize a named project in the server workspace.", emptyList(), emptyMap(), true) {
@@ -254,5 +254,16 @@ class Gateway(val repo: Repository, val runner: ProcessRunner, val options: Opti
         }
     )
 
-    override fun close() { repo.db.flush() }
+    private val taskApi = TaskTools(this, primary) { ctx, op, args ->
+        when (op) {
+            "verify", "simulate" -> verify(args, op == "simulate", ctx.token).jsonObject
+            else -> mutate(op, args, ctx.token, ctx::beforePublish).jsonObject
+        }
+    }
+    val tools = primary + taskApi.tools
+
+    override fun close() {
+        taskApi.close()
+        repo.db.flush()
+    }
 }

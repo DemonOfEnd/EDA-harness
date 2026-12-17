@@ -1,0 +1,160 @@
+package eh.execution
+
+import eh.kernel.*
+import eh.storage.*
+import kotlinx.serialization.json.*
+import org.junit.jupiter.api.Assertions.*
+import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
+import java.nio.file.*
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+
+class TaskEngineTest {
+    @TempDir lateinit var root: Path
+    private val limits = Limits(2, 1024, 256, 8, 60, 30)
+    private fun repo() = Repository(root, 128 * MIB, PolicySource { _, m -> Policy(m, listOf("nonempty")) }).also { it.open("p") }
+    private fun request(token: String, parents: List<String> = emptyList(), choice: Boolean = false, retries: Int = 0) =
+        Submission("p", token, "compute", buildJsonObject {}, dependencies = parents, retries = retries,
+            decision = if (choice) Decision("variant", "Select variant", listOf("a", "b")) else null)
+
+    private fun TaskEngine.await(id: String, expected: TaskState): TaskInfo {
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(25)
+        while (System.nanoTime() < deadline) {
+            val state = status("p",id)
+            if (state.state == expected) return state
+            Thread.sleep(25)
+        }
+        throw AssertionError("Expected $expected but saw ${status("p", id)}")
+    }
+
+    @Test fun decisionSurvivesRestartAndOrdersDag() {
+        val events = mutableListOf<String>()
+        val handler = TaskHandler { ctx, _, args ->
+            ctx.progress(25, buildJsonObject { put("step","check") })
+            if (ctx.key == "one") assertEquals("b", args["variant"]!!.jsonPrimitive.content)
+            synchronized(events) { events.add(ctx.key) }
+            buildJsonObject { put("computed", true) }
+        }
+        val governor = Governor(root, limits)
+        lateinit var one: TaskInfo
+        lateinit var two: TaskInfo
+        repo().use { r ->
+            TaskEngine(r, governor, handler).use { engine ->
+                one = engine.submit(request("one", choice = true))
+                two = engine.submit(request("two", listOf(one.id)))
+                assertEquals(TaskState.WAITING, one.state)
+                assertEquals(one.id, engine.submit(request("one", choice = true)).id)
+                assertThrows(HarnessFailure::class.java) { engine.submit(request("one")) }
+                assertThrows(HarnessFailure::class.java) { engine.resume("p", one.id, add = listOf(two.id)) }
+                assertThrows(HarnessFailure::class.java) { engine.resume("p", one.id, "unlisted") }
+                assertEquals(TaskState.QUEUED, engine.status("p", two.id).state)
+            }
+        }
+        repo().use { r ->
+            TaskEngine(r, governor, handler).use { engine ->
+                engine.resume("p", one.id, "b")
+                val result = engine.await(two.id, TaskState.SUCCEEDED)
+                assertEquals(listOf("one", "two"), events)
+                assertEquals(100, result.progress)
+                assertEquals("check", result.checkpoint!!["step"]!!.jsonPrimitive.content)
+                assertEquals(1, result.attempt)
+                assertThrows(HarnessFailure::class.java) { engine.status("other", one.id) }
+            }
+        }
+    }
+
+    @Test fun retryCancellationAndDynamicDependencies() {
+        repo().use { r ->
+            val attempts = AtomicInteger()
+            TaskEngine(r, Governor(root, limits), TaskHandler { ctx, _, _ ->
+                if (ctx.key == "retry" && attempts.incrementAndGet() == 1) fail(Code.BUSY, "Transient")
+                if (ctx.key == "cancel") while (true) { ctx.check(); Thread.sleep(10) }
+                if (ctx.key == "permanent") fail(Code.INVALID_INPUT, "Unexpected input")
+                buildJsonObject { put("ok", true) }
+            }).use { engine ->
+                val retry = engine.submit(request("retry", retries = 1))
+                val deferred = engine.submit(request("deferred", choice = true))
+                engine.resume("p", deferred.id, "a", listOf(retry.id))
+                assertEquals(2, engine.await(retry.id, TaskState.SUCCEEDED).attempt)
+                assertEquals(listOf(retry.id), engine.await(deferred.id, TaskState.SUCCEEDED).dependencies)
+                val cancel = engine.submit(request("cancel"))
+                engine.await(cancel.id, TaskState.RUNNING)
+                val dependent = engine.submit(request("dependent", listOf(cancel.id)))
+                assertEquals(TaskState.CANCELLED, engine.cancel("p", cancel.id).state)
+                engine.await(dependent.id, TaskState.BLOCKED)
+                val bad = engine.submit(request("permanent", retries = 3))
+                assertEquals(1, engine.await(bad.id, TaskState.FAILED).attempt)
+            }
+        }
+    }
+
+    @Test fun shutdownCheckpointsInterruptedWork() {
+        val checkpointed = CountDownLatch(1)
+        lateinit var task: TaskInfo
+        repo().use { r ->
+            TaskEngine(r, Governor(root, limits), TaskHandler { ctx, _, _ ->
+                ctx.progress(37, buildJsonObject { put("item",7) })
+                checkpointed.countDown()
+                while (checkpointed.count == 0L) { ctx.check(); Thread.sleep(25) }
+                buildJsonObject {}
+            }).use { engine ->
+                task = engine.submit(request("resume"))
+                assertTrue(checkpointed.await(10, TimeUnit.SECONDS))
+            }
+        }
+        repo().use { r ->
+            TaskEngine(r, Governor(root, limits), TaskHandler { ctx, _, _ ->
+                buildJsonObject { put("from",ctx.last!!["item"]!!.jsonPrimitive.int) }
+            }).use { engine ->
+                val info = engine.await(task.id, TaskState.SUCCEEDED)
+                assertEquals(2, info.attempt)
+                assertEquals(7, info.result!!["from"]!!.jsonPrimitive.int)
+            }
+        }
+    }
+
+    @Test fun reservationsAndLimits() {
+        val gov = Governor(root, limits)
+        assertThrows(HarnessFailure::class.java) { limits.copy(strictOsLimits = true) }
+        assertThrows(HarnessFailure::class.java) { gov.reserve(Resources(3,64,16,1), Cancellation(10)) {} }
+        assertThrows(HarnessFailure::class.java) { gov.reserve(Resources(1,2048,16,1), Cancellation(10)) {} }
+        val cancelled = Cancellation(1)
+        cancelled.cancel()
+        assertThrows(HarnessFailure::class.java) { gov.reserve(Resources(1, 16, 1, 1), cancelled) {} }
+        assertEquals(Usage(0,0,0,0), gov.reserved)
+    }
+
+    @Test fun timeoutsLogsAndSanitizedEnvironment() {
+        val gov = Governor(root, limits.copy(outputBytes = 2048))
+        val tools = Tools()
+        val cp = Path.of(ProcessProbe::class.java.protectionDomain.codeSource.location.toURI()).toString() +
+            java.io.File.pathSeparator + Path.of(kotlin.Unit::class.java.protectionDomain.codeSource.location.toURI())
+        ProcessRunner(gov, tools).use { runner ->
+            val dir = Files.createDirectory(root.resolve("worker"))
+            fun run(op: String, timeout: Int = 15) = runner.run(tools.java,
+                listOf("-cp", cp, ProcessProbe::class.java.name, op), dir, Resources(1,128,16,1), Cancellation(25), timeout)
+            val echo = run("environment")
+            assertEquals(0, echo.exit)
+            assertEquals("clean", echo.log.trim())
+            assertEquals(Code.TIMEOUT, assertThrows(HarnessFailure::class.java) { run("delay",1) }.code)
+            assertEquals(Code.RESOURCE_LIMIT, assertThrows(HarnessFailure::class.java) { run("flood") }.code)
+            assertEquals(Usage(0,0,0,0), gov.reserved)
+        }
+    }
+}
+
+object ProcessProbe {
+    @JvmStatic fun main(args: Array<String>) {
+        when (args.single()) {
+            "environment" -> {
+                check(System.getenv().keys.none { it in setOf("JAVA_HOME","GRADLE_USER_HOME","SSH_AUTH_SOCK","OPENAI_API_KEY") })
+                check(System.getenv("HOME") == Path.of("").toRealPath().toString())
+                println("clean")
+            }
+            "delay" -> Thread.sleep(30000)
+            "flood" -> print("x".repeat(262144))
+        }
+    }
+}

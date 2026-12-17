@@ -71,6 +71,8 @@ class Digital(private val repo: Repository, private val runner: ProcessRunner, p
         val script = """
             read_verilog -formal proof.v
             prep -top miter -flatten
+            memory_map
+            opt_clean
             check -assert
             sat -verify -prove mismatch 0 -show-inputs -show-outputs
         """.trimIndent() + "\n"

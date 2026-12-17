@@ -46,7 +46,7 @@ class VlsiTest {
 
     @Test fun realElectricIcarusYosys() = withEngines { repo, vlsi ->
         var previous: String? = null
-        for (gate in listOf(Gate.INV, Gate.NAND2, Gate.XOR2)) {
+        for (gate in Gate.entries) {
             val spec = Intent("demo", gate)
             val candidate = vlsi.create("demo", previous, spec)
             val evidence = vlsi.verify(candidate, VlsiPolicies.forDomain("vlsi", Mode.STANDARD))
@@ -61,7 +61,7 @@ class VlsiTest {
             assertTrue(repo.evidence("demo", pub.proof).accepted())
             previous = pub.revision
         }
-        assertEquals(3L, repo.integrity().revisions)
+        assertEquals(Gate.entries.size.toLong(), repo.integrity().revisions)
     }
 
     @Test fun falseIntentFailsClosed() = withEngines { repo, vlsi ->
