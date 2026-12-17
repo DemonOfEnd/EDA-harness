@@ -48,5 +48,20 @@
     ".work/downloads/googletest.tar.gz",
     "6e3191c1455468b3fc35a417fb565c1c5071aee1b7e7f85e30cf48a98d37d8b5",
     "https://github.com/google/googletest/archive/refs/tags/v1.18.0.tar.gz"
+  ],
+  "openroad": [
+    ".work/downloads/OpenROAD.tar.gz",
+    "f7df6daded6bfbfa371a3721fc8d74b69b8a38d1e84dff3faa9073cf0c87d15d",
+    "https://codeload.github.com/The-OpenROAD-Project/OpenROAD/tar.gz/a944d9eab55f2e793d4c152f49cef06123d3bc96"
+  ],
+  "roadsta": [
+    ".work/downloads/roadsta.tar.gz",
+    "3ac7bdbcf5b910193dce2b1717b7e37c7b65751f0a08bffb3eb06291aae646a4",
+    "https://codeload.github.com/The-OpenROAD-Project/OpenSTA/tar.gz/480a5f4e7f0c015f8930bbd5c3d1d7dada48d3ad"
+  ],
+  "bazel-darwin-x86_64": [
+    ".work/downloads/bazel-9.3.2-darwin-x86_64",
+    "b6560debbfff9dfb6a52b7aea6fce1465f737790fe4b99c0bb2c6059390c0dbb",
+    "https://releases.bazel.build/9.3.2/release/bazel-9.3.2-darwin-x86_64"
   ]
 }

@@ -1,0 +1,116 @@
+package eh.vlsi
+
+import eh.execution.*
+import eh.kernel.*
+import eh.storage.*
+import kotlinx.serialization.json.*
+import java.nio.file.*
+
+fun incident(name: String, engine: String, e: HarnessFailure, version: String = "unavailable"): Check {
+    if (e.code == Code.CANCELLED || e.code == Code.INTEGRITY) throw e
+    val status = when (e.code) {
+        Code.TIMEOUT -> Outcome.TIMEOUT
+        Code.UNSUPPORTED -> Outcome.UNSUPPORTED
+        else -> Outcome.ERROR
+    }
+    return Check(name, status, engine, version, buildJsonObject {},
+        listOf(Diagnostic(e.code.name, e.message.take(1024), Severity.ERROR)))
+}
+
+class Digital(private val repo: Repository, private val runner: ProcessRunner, private val token: Cancellation) {
+    private val job = Resources(1, 256, 64, 4)
+    private fun file(name: String, text: String, ir: String = "evidence") =
+        Artifact(name, repo.cas.put(text), "text/plain", ir)
+
+    internal fun program(name: String) = runner.tools.find(name) ?: fail(Code.UNSUPPORTED, "$name not installed")
+
+    fun simulate(circuit: Circuit, gate: Gate): Check = repo.workspace.transient { dir ->
+        val compiler = program("iverilog")
+        val runtime = program("vvp")
+        val version = runner.version("iverilog", listOf("-V"), token, dir)
+        val runtimeVersion = runner.version("vvp", listOf("-V"), token, dir)
+        val design = Verilog.switches(circuit, gate)
+        val stimulus = Verilog.stimulus(gate)
+        val files = mutableListOf(file("switches.v", design, "rtl"), file("tb.v", stimulus, "experiment"))
+        Files.writeString(dir.resolve("switches.v"), design)
+        Files.writeString(dir.resolve("tb.v"), stimulus)
+        val cc = runner.run(compiler, listOf("-g2012", "-s", "tb", "-o", "sim", "switches.v", "tb.v"), dir, job, token)
+        files += file("compile.log", cc.log)
+        val config = buildJsonObject {
+            put("runtime", runtimeVersion)
+            put("language", "IEEE-1800-2012")
+            put("level", "MOS switch")
+            put("vectors", 1 shl gate.inputs.size)
+            put("timeoutSeconds", runner.governor.limits.processSeconds)
+        }
+        fun done(status: Outcome, report: String) = Check("simulation", status, "iverilog", version, config,
+            if (status == Outcome.PASS) emptyList() else listOf(Diagnostic("SWITCH_SIM", report, Severity.ERROR)),
+            files, observation = report)
+        if (cc.exit != 0 || !Files.isRegularFile(dir.resolve("sim"))) return@transient done(Outcome.ERROR, "Compilation failed")
+        val simulation = runner.run(runtime, listOf("-n", "sim"), dir, job, token)
+        files += file("simulation.log", simulation.log)
+        val vcd = dir.resolve("trace.vcd")
+        if (Files.isRegularFile(vcd) && Files.size(vcd) > 0) files += Artifact("trace.vcd", repo.cas.put(vcd), "text/plain", "waveform")
+        val lines = simulation.log.lines()
+        if (simulation.exit != 0 || lines.count { it == "EH_DONE" } != 1 || files.none { it.name == "trace.vcd" }) {
+            return@transient done(Outcome.ERROR, "Runtime failed, no complete trace or missing completion marker")
+        }
+        val errors = checkRows(gate, lines)
+        if (errors == null) done(Outcome.ERROR, "Incomplete or malformed vector set")
+        else if (errors.isNotEmpty()) done(Outcome.FAIL, errors.joinToString(", "))
+        else done(Outcome.PASS, "Matched all ${gate.truth().size} input vectors on the extracted transistor network")
+    }
+
+    fun formal(circuit: Circuit, gate: Gate): Check = repo.workspace.transient { dir ->
+        val yosys = program("yosys")
+        val version = runner.version("yosys", listOf("-V"), token, dir)
+        val design = Verilog.extracted(circuit, gate)
+        val oracle = Verilog.golden(gate)
+        val miter = Verilog.miter(gate)
+        val source = design + oracle + miter
+        val script = """
+            read_verilog -formal proof.v
+            prep -top miter -flatten
+            check -assert
+            sat -verify -prove mismatch 0 -show-inputs -show-outputs
+        """.trimIndent() + "\n"
+        Files.writeString(dir.resolve("proof.v"), source)
+        Files.writeString(dir.resolve("proof.ys"), script)
+        val r = runner.run(yosys, listOf("-Q", "-T", "-s", "proof.ys"), dir, job, token)
+        val artifacts = listOf(file("proof.v", source, "rtl"), file("proof.ys", script, "experiment"), file("yosys.log", r.log))
+        val success = r.log.lineSequence().count { "SAT proof finished - no model found: SUCCESS!" in it }
+        val status = when {
+            "SAT proof finished - model found: FAIL!" in r.log || "proof did fail" in r.log -> Outcome.FAIL
+            r.exit != 0 || success != 1 -> Outcome.ERROR
+            else -> Outcome.PASS
+        }
+        val observation = when (status) {
+            Outcome.PASS -> "SAT proved all complementary pull-up equations equal to the specified Boolean functions"
+            Outcome.FAIL -> "SAT found a mismatching input"
+            else -> "No conclusive SAT proof"
+        }
+        Check("equivalence", status, "yosys", version, buildJsonObject {
+            put("proof", "combinational-miter")
+            put("inputs", gate.inputs.size)
+            put("abstraction", "2-state CMOS pull-up function, requires independent ERC and switch checks")
+        }, if (status == Outcome.PASS) emptyList() else listOf(Diagnostic("YOSYS_SAT", observation, Severity.ERROR)),
+            artifacts, observation = observation)
+    }
+
+    companion object {
+        internal fun checkRows(gate: Gate, lines: List<String>): List<String>? {
+            val actual = lines.filter { it.startsWith("EH_ROW") }
+            if (actual.size != gate.truth().size) return null
+            val pattern = Regex("EH_ROW ([01]{${gate.inputs.size}}) ([01xz]{${gate.outputs.size}})")
+            val failures = mutableListOf<String>()
+            for ((i, row) in actual.withIndex()) {
+                val match = pattern.matchEntire(row) ?: return null
+                val (input, output) = match.destructured
+                if (input.toInt(2) != i) return null
+                val expected = gate.expected(i)
+                if (expected != output) failures += "$input expected $expected observed $output"
+            }
+            return failures
+        }
+    }
+}

@@ -1,0 +1,140 @@
+package eh.harness
+
+import eh.execution.*
+import eh.kernel.*
+import eh.storage.*
+import eh.vlsi.*
+import io.modelcontextprotocol.json.McpJsonDefaults
+import io.modelcontextprotocol.json.McpJsonMapper
+import io.modelcontextprotocol.server.McpServer
+import io.modelcontextprotocol.server.McpServerFeatures
+import io.modelcontextprotocol.server.transport.StdioServerTransportProvider
+import io.modelcontextprotocol.spec.McpSchema
+import kotlinx.serialization.json.*
+import java.io.FilterInputStream
+import java.nio.file.Files
+import java.nio.file.Path
+import java.time.Duration
+import java.util.concurrent.CountDownLatch
+import kotlin.system.exitProcess
+
+class Options(args: Array<String>) {
+    var workspace = Path.of(".engineering-harness").toAbsolutePath().normalize()
+    var electric = Path.of("vendor/electric/electric-9.08.1.jar").toAbsolutePath().normalize()
+    var limits: Limits? = null
+    var readOnly = false
+    val tools = mutableListOf<Path>()
+
+    init {
+        var index = 0
+        fun next(): Path = Path.of(args.getOrNull(index++) ?: fail(Code.INVALID_INPUT, "Missing option value")).toAbsolutePath().normalize()
+        while (index < args.size) {
+            when (val option = args[index++]) {
+                "--workspace" -> workspace = next()
+                "--electric" -> electric = next()
+                "--tool-dir" -> tools.add(next())
+                "--limits" -> limits = Canonical.parse<Limits>(Files.readString(next()))
+                "--read-only" -> readOnly = true
+                else -> fail(Code.INVALID_INPUT, "Unknown option $option")
+            }
+        }
+    }
+}
+
+/** SDK 2.2 validates before invoking a handler. Preserve that validation and add our error contract. */
+private class ErrorEnvelope(private val delegate: McpJsonMapper) : McpJsonMapper by delegate {
+    override fun writeValueAsString(value: Any?): String {
+        if (value is McpSchema.JSONRPCResponse) {
+            val result = value.result() as? McpSchema.CallToolResult
+            if (result?.isError() == true && result.structuredContent() == null) {
+                val validation = result.content().filterIsInstance<McpSchema.TextContent>()
+                    .any { it.text().startsWith("Tool (") && ") input validation failed:" in it.text() }
+                val text = if (validation)
+                    """{"ok":false,"error":{"code":"INVALID_INPUT","message":"Arguments do not match tool schema"}}"""
+                else """{"ok":false,"error":{"code":"ENGINE_ERROR","message":"MCP tool execution failed"}}"""
+                val content = McpSchema.CallToolResult.builder().addTextContent(text)
+                    .structuredContent(delegate, text).isError(true).build()
+                return delegate.writeValueAsString(McpSchema.JSONRPCResponse.result(value.id(), content))
+            }
+        }
+        return delegate.writeValueAsString(value)
+    }
+}
+
+private fun serve(gateway: Gateway, readOnly: Boolean, shutdown: CountDownLatch) {
+    val output = System.out
+    System.setOut(System.err)
+    val input = object : FilterInputStream(System.`in`) {
+        override fun read(b: ByteArray, off: Int, len: Int): Int {
+            try {
+                return super.read(b, off, len).also { if (it == -1) shutdown.countDown() }
+            } catch (e: java.io.IOException) { shutdown.countDown(); throw e }
+        }
+        override fun close() { shutdown.countDown(); super.close() }
+    }
+    val mapper = ErrorEnvelope(McpJsonDefaults.getMapper())
+    val transport = StdioServerTransportProvider(mapper, input, output, 1024 * 1024)
+    val tools = gateway.tools.filterNot { readOnly && it.write }.map { definition ->
+        val tool = McpSchema.Tool.builder(definition.name, mapper, definition.input.schema.toString())
+            .description(definition.description)
+            .outputSchema(mapper, """{"type":"object","properties":{"ok":{"type":"boolean"},"data":{},"error":{"type":"object"}},"required":["ok"],"additionalProperties":false}""")
+            .build()
+        McpServerFeatures.SyncToolSpecification.Builder().tool(tool).callHandler { exchange, request ->
+            val response = try {
+                val args = Canonical.codec.parseToJsonElement(mapper.writeValueAsString(request.arguments() ?: emptyMap<String, Any>())).jsonObject
+                gateway.clientCapabilities = Canonical.codec.parseToJsonElement(mapper.writeValueAsString(exchange.clientCapabilities)).jsonObject
+                val result = definition.call(args, readOnly)
+                buildJsonObject { put("ok", true); put("data", result) }
+            } catch (e: Exception) {
+                val error = when (e) {
+                    is HarnessFailure -> e
+                    is IllegalArgumentException -> HarnessFailure(Code.INVALID_INPUT, "Invalid argument")
+                    else -> {
+                        System.err.println("engineering-harness ${definition.name} ${e.javaClass.simpleName}")
+                        HarnessFailure(Code.INTERNAL, "Operation failed. Inspect local diagnostics.")
+                    }
+                }
+                buildJsonObject {
+                    put("ok", false)
+                    putJsonObject("error") {
+                        put("code", error.code.name)
+                        put("message", error.message.take(1024))
+                        error.details?.let { put("details", it) }
+                    }
+                }
+            }
+            val text = Canonical.render(response)
+            McpSchema.CallToolResult.builder().addTextContent(text).structuredContent(mapper, text)
+                .isError(!response.getValue("ok").jsonPrimitive.boolean).build()
+        }.build()
+    }
+    val server = McpServer.sync(transport).serverInfo("engineering-harness", "0.1.0")
+        .capabilities(McpSchema.ServerCapabilities.builder().tools(false).build())
+        .requestTimeout(Duration.ofMinutes(5)).tools(tools).build()
+    try { shutdown.await() } finally { server.closeGracefully() }
+}
+
+fun main(args: Array<String>) {
+    if ("--help" in args) {
+        System.err.println("engineering-harness [--workspace DIR] [--electric JAR] [--tool-dir DIR] [--limits FILE] [--read-only]")
+        return
+    }
+    val options = Options(args)
+    val hw = Hardware.discover(options.workspace.toFile().let { generateSequence(it) { f -> f.parentFile }.first { f -> f.exists() }.toPath() })
+    val limits = options.limits ?: Limits.adaptive(hw)
+    val shutdown = CountDownLatch(1)
+    val exited = CountDownLatch(1)
+    Runtime.getRuntime().addShutdownHook(Thread {
+        shutdown.countDown()
+        exited.await(10, java.util.concurrent.TimeUnit.SECONDS)
+    })
+    try {
+        Repository(options.workspace, limits.diskMiB * MIB, VlsiPolicies).use { repo ->
+            val governor = Governor(repo.workspace.root, limits)
+            ProcessRunner(governor, Tools(options.tools)).use { runner ->
+                Gateway(repo, runner, options).use { gateway -> serve(gateway, options.readOnly, shutdown) }
+            }
+        }
+    } finally { exited.countDown() }
+    exitProcess(0)
+}
