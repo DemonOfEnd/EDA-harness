@@ -201,6 +201,13 @@ class TaskEngineTest {
     @Test fun reservationsAndLimits() {
         val gov = Governor(root, limits)
         assertThrows(HarnessFailure::class.java) { limits.copy(strictOsLimits = true) }
+        assertEquals(30000L, limits.processTimeoutMillis)
+        assertEquals(50L, limits.copy(processMillis = 50).processTimeoutMillis)
+        for (invalid in listOf(0L, -1L, 30001L, Long.MAX_VALUE)) {
+            assertEquals(Code.INVALID_INPUT, assertThrows(HarnessFailure::class.java) {
+                limits.copy(processMillis = invalid)
+            }.code)
+        }
         assertThrows(HarnessFailure::class.java) { gov.reserve(Resources(3,64,16,1), Cancellation(10)) {} }
         assertThrows(HarnessFailure::class.java) { gov.reserve(Resources(1,2048,16,1), Cancellation(10)) {} }
         val cancelled = Cancellation(1)
@@ -223,6 +230,12 @@ class TaskEngineTest {
             assertEquals("clean", echo.log.trim())
             assertEquals(Code.TIMEOUT, assertThrows(HarnessFailure::class.java) { run("delay",1) }.code)
             assertEquals(Code.RESOURCE_LIMIT, assertThrows(HarnessFailure::class.java) { run("flood") }.code)
+            assertEquals(Code.RESOURCE_LIMIT, assertThrows(HarnessFailure::class.java) { run("volume") }.code)
+            Files.delete(dir.resolve("too-large.bin"))
+            if (Files.getFileStore(dir).supportsFileAttributeView("posix")) {
+                assertEquals(Code.POLICY, assertThrows(HarnessFailure::class.java) { run("link") }.code)
+                Files.delete(dir.resolve("unexpected-link"))
+            }
             assertEquals(Usage(0,0,0,0), gov.reserved)
         }
     }
@@ -247,6 +260,8 @@ object ProcessProbe {
             }
             "delay" -> Thread.sleep(30000)
             "flood" -> print("x".repeat(262144))
+            "volume" -> java.io.RandomAccessFile("too-large.bin","rw").use { it.setLength(16*MIB+1) }
+            "link" -> Files.createSymbolicLink(Path.of("unexpected-link"),Path.of("missing"))
         }
     }
 }

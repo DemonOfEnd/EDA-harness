@@ -41,11 +41,15 @@ data class Limits(
     val taskSeconds: Int = 300,
     val processSeconds: Int = 90,
     val outputBytes: Int = 2 * 1024 * 1024,
-    val strictOsLimits: Boolean = false
+    val strictOsLimits: Boolean = false,
+    val processMillis: Long? = null
 ) {
+    val processTimeoutMillis: Long get() = processMillis ?: processSeconds * 1000L
+
     init {
         ensure(cpus > 0 && memoryMiB > 0 && diskMiB > 0 && processes > 0 && taskSeconds in 1..604800 &&
-            processSeconds in 1..taskSeconds && outputBytes in 1024..67108864) { "Invalid execution limits" }
+            processSeconds in 1..taskSeconds && processTimeoutMillis in 1L..processSeconds * 1000L &&
+            outputBytes in 1024..67108864) { "Invalid execution limits" }
         ensure(!strictOsLimits, Code.UNSUPPORTED) { "This runner does not enforce OS CPU, RAM, disk or process quotas" }
     }
     companion object {

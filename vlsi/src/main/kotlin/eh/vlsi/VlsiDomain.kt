@@ -162,7 +162,37 @@ class VlsiDomain(
         val gate = spec.gate
         val checks = mutableListOf<Check>()
         val native = candidate.artifact("design.jelib")
-        val extracted = read(native)
+        fun evidence(): Evidence {
+            val limits = runner.governor.limits
+            val execution = buildJsonObject {
+                put("processMillis", limits.processTimeoutMillis)
+                put("taskSeconds", limits.taskSeconds)
+                put("processes", limits.processes)
+                put("cpus", limits.cpus)
+                put("memoryMiB", limits.memoryMiB)
+                put("diskMiB", limits.diskMiB)
+                put("outputBytes", limits.outputBytes)
+            }
+            val recorded = checks.sortedBy { it.name }.map { check ->
+                check.copy(configuration = JsonObject(check.configuration + ("execution" to execution)))
+            }
+            return Evidence(candidate.hash(), candidate.artifacts.associate { it.name to it.blob.hash }, candidate.technology,
+                policy, policy.hash(), recorded)
+        }
+        val extracted = FilesPort(cas, token, listOf(native))
+        try {
+            electric.execute("read", buildJsonObject {}, extracted)
+        } catch (e: HarnessFailure) {
+            val version = if (e.code == Code.UNSUPPORTED) "unavailable" else "9.08"
+            checks += incident("reopen", "electric", e, version).copy(
+                configuration = buildJsonObject { put("expectedJar", ELECTRIC_SHA); put("operation","read") },
+                artifacts = extracted.written.filter { it.name.endsWith(".log") })
+            for (name in policy.required - "reopen") {
+                checks += Check(name, Outcome.NOT_RUN, "harness", "1", buildJsonObject { put("blockedBy", "reopen") },
+                    listOf(Diagnostic("NATIVE_INPUT","Independent native read did not complete",Severity.ERROR)))
+            }
+            return evidence()
+        }
         val actual = Circuit.parse(extracted.text("extracted.tsv"))
         val reference = Circuit.parse(cas.text(candidate.artifact("circuit.tsv").blob))
         val table = Conduction.evaluate(actual, gate)
@@ -260,7 +290,6 @@ class VlsiDomain(
                 }
             } catch (e: HarnessFailure) { incident(name, engine, e) }
         }
-        return Evidence(candidate.hash(), candidate.artifacts.associate { it.name to it.blob.hash }, candidate.technology,
-            policy, policy.hash(), checks.sortedBy { it.name })
+        return evidence()
     }
 }

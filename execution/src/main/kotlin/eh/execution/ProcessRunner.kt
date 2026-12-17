@@ -5,6 +5,7 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
 import java.nio.file.*
+import java.nio.file.attribute.BasicFileAttributes
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -56,18 +57,24 @@ class ProcessRunner(val governor: Governor, val tools: Tools) : AutoCloseable {
     private fun volume(dir: Path, budget: Long): Long {
         var bytes = 0L
         var entries = 0
-        Files.walk(dir).use { stream ->
-            val it = stream.iterator()
-            while (it.hasNext()) {
-                val path = it.next()
-                if (++entries > 100000) fail(Code.RESOURCE_LIMIT, "Worker file count exceeded")
-                if (Files.isSymbolicLink(path)) fail(Code.POLICY, "Unexpected symbolic link in worker output")
-                if (Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)) {
-                    bytes += try { Files.size(path) } catch (_: NoSuchFileException) { 0 }
-                    ensure(bytes <= budget, Code.RESOURCE_LIMIT) { "Worker disk budget exceeded" }
-                }
-            }
+        fun counted(): FileVisitResult {
+            if (++entries > 100000) fail(Code.RESOURCE_LIMIT, "Worker file count exceeded")
+            return FileVisitResult.CONTINUE
         }
+        Files.walkFileTree(dir, object : SimpleFileVisitor<Path>() {
+            override fun preVisitDirectory(path: Path, attrs: BasicFileAttributes) = counted()
+            override fun visitFile(path: Path, attrs: BasicFileAttributes): FileVisitResult {
+                ensure(attrs.isRegularFile && !attrs.isSymbolicLink, Code.POLICY) { "Unexpected link or special file in worker output" }
+                ensure(attrs.size() in 0..(budget - bytes), Code.RESOURCE_LIMIT) { "Worker disk budget exceeded" }
+                bytes += attrs.size()
+                return counted()
+            }
+            override fun visitFileFailed(path: Path, exc: IOException): FileVisitResult {
+                // Engines can delete their own short-lived scratch files between directory lookup and stat.
+                if (path != dir && exc is NoSuchFileException) return counted()
+                fail(Code.ENGINE_ERROR, "Worker directory could not be inspected")
+            }
+        })
         return bytes
     }
 
@@ -79,6 +86,7 @@ class ProcessRunner(val governor: Governor, val tools: Tools) : AutoCloseable {
         val real = dir.toRealPath()
         ensure(real.startsWith(governor.root.toRealPath()) && real != governor.root.toRealPath(), Code.POLICY) { "Unsafe process directory" }
         ensure(timeoutSeconds in 1..governor.limits.processSeconds, Code.POLICY) { "Invalid subprocess timeout" }
+        val deadlineMs = minOf(timeoutSeconds * 1000L, governor.limits.processTimeoutMillis)
         val builder = ProcessBuilder(listOf(executable.toString()) + args).directory(real.toFile()).redirectErrorStream(true)
         builder.environment().apply {
             clear()
@@ -132,7 +140,7 @@ class ProcessRunner(val governor: Governor, val tools: Tools) : AutoCloseable {
                 ensure(!closed.get(), Code.CANCELLED) { "Runner closed" }
                 readerFailure.get()?.let { throw it }
                 val now = elapsed()
-                ensure(now < timeoutSeconds * 1000L, Code.TIMEOUT) { "${executable.name} timed out" }
+                ensure(now < deadlineMs, Code.TIMEOUT) { "${executable.name} timed out" }
                 observed.removeIf { !it.isAlive }
                 process.descendants().use { descendants -> descendants.limit(resources.processes.toLong()).forEach { observed += it } }
                 sample(process.toHandle())
@@ -143,10 +151,10 @@ class ProcessRunner(val governor: Governor, val tools: Tools) : AutoCloseable {
                     peakDisk = maxOf(peakDisk,volume(real,resources.diskMiB * MIB))
                     nextDiskCheck = now + 250
                 }
-                process.waitFor(40, TimeUnit.MILLISECONDS)
+                process.waitFor(minOf(40L, deadlineMs - now), TimeUnit.MILLISECONDS)
             }
             token.check()
-            ensure(elapsed() <= timeoutSeconds * 1000L, Code.TIMEOUT) { "Process deadline exceeded" }
+            ensure(elapsed() <= deadlineMs, Code.TIMEOUT) { "Process deadline exceeded" }
             reader.join(2000)
             readerFailure.get()?.let { throw it }
             ensure(!reader.isAlive, Code.ENGINE_ERROR) { "Engine output still open after termination" }
