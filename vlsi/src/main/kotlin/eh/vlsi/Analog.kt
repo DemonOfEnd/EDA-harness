@@ -30,11 +30,13 @@ object LevelOne {
                              val endNs: Int, val columns: Int)
 
     /** Only internally generated element numbers, node indices and validated numeric values enter SPICE. */
-    internal fun deck(c: Circuit, gate: Gate, corner: Corner): Deck {
+    internal fun deck(c: Circuit, gate: Gate, corner: Corner,
+                      sequence: List<Int> = gate.truth().indices.map { it xor (it shr 1) } + 0): Deck {
         ensure(c.ports == gate.interfacePorts()) { "Incorrect transient interface" }
         val nodes = c.nets().withIndex().associate { it.value to "q${it.index}" } + mapOf("VDD" to "vdd", "GND" to "0")
         fun node(net: String) = nodes.getValue(net)
-        val sequence = gate.truth().indices.map { it xor (it shr 1) } + 0
+        ensure(sequence.size in 2..256 && sequence.first() == 0 && sequence.last() == 0 &&
+            sequence.zipWithNext().all { (a,b) -> Integer.bitCount(a xor b) == 1 }) { "Invalid directed input walk" }
         val samples = mutableListOf<Sample>()
         val changes = mutableListOf<Crossing>()
         val endNs = sequence.size * 5

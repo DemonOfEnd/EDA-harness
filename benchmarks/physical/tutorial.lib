@@ -1,0 +1,39 @@
+/* EH-Tutorial/1: pedagogical fixed values, no foundry characterization. */
+library (eh_tutorial) {
+    delay_model : table_lookup;
+    time_unit : "1ns";
+    voltage_unit : "1V";
+    current_unit : "1mA";
+    pulling_resistance_unit : "1kohm";
+    capacitive_load_unit (1, pf);
+    leakage_power_unit : "1nW";
+    nom_process : 1;
+    nom_temperature : 27;
+    nom_voltage : 3.3;
+    input_threshold_pct_rise : 50.0;
+    input_threshold_pct_fall : 50.0;
+    output_threshold_pct_rise : 50.0;
+    output_threshold_pct_fall : 50.0;
+    slew_lower_threshold_pct_rise : 20.0;
+    slew_lower_threshold_pct_fall : 20.0;
+    slew_upper_threshold_pct_rise : 80.0;
+    slew_upper_threshold_pct_fall : 80.0;
+    cell (EHINV) {
+        area : 8.0;
+        pin (A) { direction : input; capacitance : 0.002; }
+        pin (Y) {
+            direction : output;
+            function : "!A";
+            max_capacitance : 0.050;
+            timing () {
+                related_pin : "A";
+                timing_sense : negative_unate;
+                timing_type : combinational;
+                cell_rise (scalar) { values ("0.070"); }
+                cell_fall (scalar) { values ("0.072"); }
+                rise_transition (scalar) { values ("0.050"); }
+                fall_transition (scalar) { values ("0.052"); }
+            }
+        }
+    }
+}

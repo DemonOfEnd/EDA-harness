@@ -41,6 +41,7 @@ class VlsiDomain(
     private val analog = Analog(repo, runner, token)
     private val formal = Formal(repo, runner, token)
     private val physical = Physical(repo, electric, token)
+    private val timing = Timing(repo,runner,token)
 
     private inline fun <reified T> data(name: String, value: T, ir: String, native: Boolean = false) =
         Artifact(name, cas.json(value), "application/json", ir, native)
@@ -172,12 +173,14 @@ class VlsiDomain(
                 "transient", "pvt" -> "ngspice"
                 "partition-equivalence" -> "eqy"
                 "properties" -> "sby"
+                "timing" -> "opensta"
                 else -> "eh-cmos"
             }
             checks += try {
                 when (name) {
                     "simulation" -> digital.simulate(actual, gate)
                     "equivalence" -> digital.formal(actual, gate)
+                    "timing" -> timing.verify(actual,gate)
                     "properties", "partition-equivalence" -> formal.prove(actual, gate, name == "properties")
                     "transient", "pvt" -> {
                         ensure(candidate.technology.manifest == Canonical.hash(TechnologyIR()), Code.UNSUPPORTED) {
