@@ -314,16 +314,16 @@ class Gateway(val repo: Repository, val runner: ProcessRunner, val options: Opti
         }
     ) + thermal.tools { op, args -> mutate(op,args) }
 
-    private val taskApi = TaskTools(this, primary) { ctx, op, args ->
+    private val taskApi = if (options.minimal) null else TaskTools(this, primary) { ctx, op, args ->
         when (op) {
             "verify", "simulate" -> verify(args, op == "simulate", ctx.token).jsonObject
             else -> mutate(op, args, ctx.token, ctx::beforePublish,ctx).jsonObject
         }
     }
-    val tools = primary + taskApi.tools
+    val tools = if (taskApi == null) listOf(minimalAdapter(repo,runner,options)) else primary + taskApi.tools
 
     override fun close() {
-        taskApi.close()
+        taskApi?.close()
         repo.db.flush()
     }
 }

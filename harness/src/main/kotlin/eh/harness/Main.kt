@@ -24,6 +24,7 @@ class Options(args: Array<String>) {
     var electric = Path.of("vendor/electric/electric-9.08.1.jar").toAbsolutePath().normalize()
     var limits: Limits? = null
     var readOnly = false
+    var minimal = false
     var minimumPublishMode = Mode.QUICK
     var exchange: Path? = null
     var exchangeKey: Path? = null
@@ -55,11 +56,13 @@ class Options(args: Array<String>) {
                         ?: fail(Code.INVALID_INPUT,"Expected QUICK, STANDARD or RESEARCH")
                 }
                 "--read-only" -> readOnly = true
+                "--minimal" -> minimal = true
                 "--max-candidates" -> maxCandidates = args.getOrNull(index++)?.toIntOrNull()?.takeIf { it in 2..64 }
                     ?: fail(Code.INVALID_INPUT, "Candidate budget must be 2..64")
                 else -> fail(Code.INVALID_INPUT, "Unknown option $option")
             }
         }
+        ensure(!minimal || exchange == null) { "The baseline adapter cannot dispatch tasks" }
         ensure((exchange == null) == (exchangeKey == null)) { "Specify both exchange directory and private key" }
     }
 
@@ -143,7 +146,7 @@ fun main(args: Array<String>) {
     // The SDK's normal startup log can echo client-provided strings.
     System.setProperty("org.slf4j.simpleLogger.defaultLogLevel","error")
     if ("--help" in args) {
-        System.err.println("engineering-harness [--workspace DIR] [--electric JAR] [--tool-dir DIR] [--limits FILE] [--max-candidates N] [--minimum-publish-mode MODE] [--read-only] [--exchange DIR --exchange-key FILE]")
+        System.err.println("engineering-harness [--workspace DIR] [--electric JAR] [--tool-dir DIR] [--limits FILE] [--max-candidates N] [--minimum-publish-mode MODE] [--read-only] [--minimal] [--exchange DIR --exchange-key FILE]")
         System.err.println("engineering-harness maintain integrity --workspace DIR")
         System.err.println("engineering-harness maintain rebuild --workspace DIR --project ID")
         System.err.println("engineering-harness maintain collect --workspace DIR [--apply]")
