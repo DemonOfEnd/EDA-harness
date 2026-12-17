@@ -187,6 +187,65 @@ class RepositoryTest {
         }
     }
 
+    @Test fun aSharedBlobCannotReplaceMissingProofOwnership() {
+        Repository(root,quota,policies).use { r ->
+            r.open("demo")
+            val pub = r.publish("first","value")
+            val detached = r.check("demo",pub.revision,Mode.RESEARCH,r.verifier())
+            val shared = detached.checks.single().artifacts.single().blob
+            r.db.write { c ->
+                assertEquals(1,c.change("DELETE FROM refs WHERE owner=? AND name='nonempty/count'",detached.hash()))
+            }
+            assertEquals(shared,r.reference("demo",shared.hash))
+            assertEquals(pub.proof,r.evidence("demo",pub.proof).hash())
+            assertEquals(Code.INTEGRITY,assertThrows(HarnessFailure::class.java) {
+                r.evidence("demo",detached.hash())
+            }.code)
+            assertEquals(Code.INTEGRITY,assertThrows(HarnessFailure::class.java) { r.integrity() }.code)
+        }
+    }
+
+    @Test fun checksIndexedModeVerdictAndMemoryAgainstTheEvidence() {
+        Repository(root,quota,policies).use { r ->
+            r.open("demo")
+            val pub = r.publish("first","value")
+            r.db.write { it.change("UPDATE proofs SET mode='QUICK' WHERE hash=?",pub.proof) }
+            assertEquals(Code.INTEGRITY,assertThrows(HarnessFailure::class.java) { r.integrity() }.code)
+            r.db.write { it.change("UPDATE proofs SET mode='STANDARD',accepted=0 WHERE hash=?",pub.proof) }
+            assertEquals(Code.INTEGRITY,assertThrows(HarnessFailure::class.java) { r.publish("first","value") }.code)
+            r.db.write { it.change("UPDATE proofs SET accepted=1 WHERE hash=?",pub.proof) }
+            assertEquals(1L,r.integrity().revisions)
+            r.db.write { it.change("UPDATE memory SET trust='REJECTED' WHERE provenance=?",pub.proof) }
+            assertEquals(Code.INTEGRITY,assertThrows(HarnessFailure::class.java) { r.integrity() }.code)
+        }
+    }
+
+    @Test fun everyMandatoryOutcomeExceptPassPreventsPublication() {
+        Repository(root,quota,policies).use { r ->
+            r.open("demo")
+            val pub = r.publish("first","value")
+            for (status in Outcome.entries.filterNot { it == Outcome.PASS }) {
+                val verifier = Verifier { input,policy ->
+                    val ev = r.verifier().verify(input,policy)
+                    val result = ev.checks.single().copy(status=status,
+                        findings=listOf(Diagnostic("nonpassing",status.name,Severity.ERROR)))
+                    ev.copy(checks=listOf(result))
+                }
+                val failure = assertThrows(HarnessFailure::class.java) {
+                    r.mutate("demo",pub.revision,"case-$status",sha256(status.name),Mode.STANDARD,verifier) {
+                        r.fixture("demo",pub.revision,"input-$status")
+                    }
+                }
+                assertEquals(Code.VERIFICATION_FAILED,failure.code)
+                val ev = r.evidence("demo",failure.details!!.getValue("proof").jsonPrimitive.content)
+                assertFalse(ev.accepted())
+                assertEquals(status,ev.checks.single().status)
+                assertEquals(pub.revision,r.head("demo").revision)
+            }
+            assertEquals(6L,r.integrity().proofs)
+        }
+    }
+
     @Test fun rejectedCannotAdvanceOrWeaken() {
         Repository(root, quota, policies).use { repo ->
             repo.open("demo")

@@ -31,8 +31,26 @@ class ContractsTest {
         assertThrows(HarnessFailure::class.java) { Graph(listOf(Vertex("x", "cell", "x")), listOf(Edge("x", "contains", "y"))) }
         assertThrows(HarnessFailure::class.java) { Policy(Mode.SIGN_OFF, emptyList()) }
         assertThrows(HarnessFailure::class.java) { Check("drc", Outcome.PASS, "tool", "1", buildJsonObject {}) }
+        val empty = Artifact("log", Blob(sha256(""), 0), "text/plain", "evidence")
+        assertThrows(HarnessFailure::class.java) {
+            Check("drc", Outcome.PASS, "tool", "1", buildJsonObject {}, artifacts=listOf(empty), observation="empty log")
+        }
         assertThrows(HarnessFailure::class.java) { Transformation(listOf("a"), "b", "op", "1", Fidelity.PROJECTION, listOf("valid")) }
         assertThrows(HarnessFailure::class.java) { Quantity(Double.POSITIVE_INFINITY, "W") }
+    }
+
+    @Test fun canonicalPolicySurvivesScientificNotationButRejectsChangedTolerance() {
+        val native = Artifact("source", Blob(sha256("in"), 2), "text/plain", "technology", true)
+        val tech = Technology("demo", "1", native.blob.hash)
+        val rev = Revision("p", null, "example", tech, listOf(native), emptyList())
+        fun policy(delta: Double) = Policy(Mode.STANDARD,listOf("numeric"),buildJsonObject { put("tolerance",delta) })
+        val original = policy(1e-8)
+        val result = Check("numeric",Outcome.PASS,"reference","1",buildJsonObject {},
+            artifacts=listOf(native),observation="checked")
+        val evidence = Evidence(rev.hash(),mapOf(native.name to native.blob.hash),tech,original,original.hash(),listOf(result))
+        val decoded = Canonical.parse<Evidence>(Canonical.text(evidence))
+        decoded.validate(rev,original)
+        assertThrows(HarnessFailure::class.java) { decoded.validate(rev,policy(Math.nextUp(1e-8))) }
     }
 
     @Test fun evidenceBindsPolicyAndContent() {

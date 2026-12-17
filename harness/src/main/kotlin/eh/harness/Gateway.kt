@@ -56,6 +56,9 @@ class Gateway(val repo: Repository, val runner: ProcessRunner, val options: Opti
         val key = a.string("idempotencyKey")
         val base = a.opt("base")
         val mode = a.mode()
+        ensure(mode >= options.minimumPublishMode,Code.POLICY) {
+            "The operator requires at least ${options.minimumPublishMode} before publication"
+        }
         val layout = a["layout"]?.jsonPrimitive?.boolean
         val hash = Canonical.hash(listOf(name, Canonical.render(a)))
         val pub = if (name == "revision_restore") {
@@ -222,6 +225,7 @@ class Gateway(val repo: Repository, val runner: ProcessRunner, val options: Opti
         put("reserved", json(governor.reserved))
         put("strictOsIsolation", false)
         put("thermalWorkerEnabled",thermal.canDelegate)
+        put("minimumPublishMode",options.minimumPublishMode.name)
         val electric = domain(budget()).electric.capabilities()
         put("electric", json(electric))
         put("backends",json((thermal.providers + electric).sortedBy { it.id }))

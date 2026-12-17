@@ -137,7 +137,7 @@ data class Check(
         ensure(version.isNotBlank()) { "Engine version or unavailable reason required" }
         ensure(artifacts.map { it.name }.toSet().size == artifacts.size) { "Duplicate check artifact" }
         if (status == Outcome.PASS) {
-            ensure(observation.isNotBlank() && artifacts.isNotEmpty() &&
+            ensure(observation.isNotBlank() && artifacts.any { it.blob.bytes > 0 } &&
                 findings.none { it.severity >= Severity.ERROR }) { "PASS requires a positive observation and supporting artifacts" }
         } else {
             ensure(findings.isNotEmpty()) { "Missing diagnostic for non-passing check" }
@@ -160,7 +160,10 @@ data class Evidence(
         }
     }
     fun validate(input: Revision, expected: Policy) {
-        ensure(revision == input.hash() && technology == input.technology && policy == expected &&
+        // A decoded JSON decimal may have a different exponent spelling than an in-memory primitive.
+        // Match the exact canonical contract, including all rules. Never compare via floating-point tolerance.
+        ensure(revision == input.hash() && technology == input.technology && policyHash == expected.hash() &&
+            Canonical.text(policy) == Canonical.text(expected) &&
             inputs == input.artifacts.associate { it.name to it.blob.hash }, Code.INTEGRITY) { "Evidence does not match the candidate or policy" }
     }
     fun accepted() = checks.filter { it.name in policy.required }.all { it.status == Outcome.PASS }

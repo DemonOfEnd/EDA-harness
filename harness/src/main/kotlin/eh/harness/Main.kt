@@ -4,7 +4,6 @@ import eh.execution.*
 import eh.kernel.*
 import eh.storage.*
 import eh.vlsi.*
-import eh.thermal.ThermalPolicies
 import eh.thermal.ThermalDispatch
 import io.modelcontextprotocol.json.McpJsonDefaults
 import io.modelcontextprotocol.json.McpJsonMapper
@@ -25,6 +24,7 @@ class Options(args: Array<String>) {
     var electric = Path.of("vendor/electric/electric-9.08.1.jar").toAbsolutePath().normalize()
     var limits: Limits? = null
     var readOnly = false
+    var minimumPublishMode = Mode.QUICK
     var exchange: Path? = null
     var exchangeKey: Path? = null
     var workerOnce = false
@@ -42,7 +42,18 @@ class Options(args: Array<String>) {
                 "--once" -> workerOnce = true
                 "--electric" -> electric = next()
                 "--tool-dir" -> tools.add(next())
-                "--limits" -> limits = Canonical.parse<Limits>(Files.readString(next()))
+                "--limits" -> {
+                    val config = next()
+                    ensure(Files.isRegularFile(config,java.nio.file.LinkOption.NOFOLLOW_LINKS)) { "Regular limits file required" }
+                    val data = Files.newInputStream(config,java.nio.file.LinkOption.NOFOLLOW_LINKS).use { it.readNBytes(65537) }
+                    ensure(data.size <= 65536,Code.RESOURCE_LIMIT) { "Limits file exceeds 64 KiB" }
+                    limits = Canonical.parse<Limits>(data.decodeToString(throwOnInvalidSequence=true))
+                }
+                "--minimum-publish-mode" -> {
+                    val value = args.getOrNull(index++)
+                    minimumPublishMode = Mode.entries.firstOrNull { it != Mode.SIGN_OFF && it.name == value }
+                        ?: fail(Code.INVALID_INPUT,"Expected QUICK, STANDARD or RESEARCH")
+                }
                 "--read-only" -> readOnly = true
                 "--max-candidates" -> maxCandidates = args.getOrNull(index++)?.toIntOrNull()?.takeIf { it in 2..64 }
                     ?: fail(Code.INVALID_INPUT, "Candidate budget must be 2..64")
@@ -129,9 +140,27 @@ private fun serve(gateway: Gateway, readOnly: Boolean, shutdown: CountDownLatch)
 }
 
 fun main(args: Array<String>) {
+    // The SDK's normal startup log can echo client-provided strings.
+    System.setProperty("org.slf4j.simpleLogger.defaultLogLevel","error")
     if ("--help" in args) {
-        System.err.println("engineering-harness [--workspace DIR] [--electric JAR] [--tool-dir DIR] [--limits FILE] [--max-candidates N] [--read-only] [--exchange DIR --exchange-key FILE]")
+        System.err.println("engineering-harness [--workspace DIR] [--electric JAR] [--tool-dir DIR] [--limits FILE] [--max-candidates N] [--minimum-publish-mode MODE] [--read-only] [--exchange DIR --exchange-key FILE]")
+        System.err.println("engineering-harness maintain integrity --workspace DIR")
+        System.err.println("engineering-harness maintain rebuild --workspace DIR --project ID")
+        System.err.println("engineering-harness maintain collect --workspace DIR [--apply]")
         System.err.println("engineering-harness thermal-worker --exchange DIR --exchange-key FILE [--limits FILE] [--once]")
+        return
+    }
+    if (args.firstOrNull() == "maintain") {
+        try {
+            println(Canonical.render(maintain(args.drop(1))))
+        } catch (e: Exception) {
+            val failure = e as? HarnessFailure
+            System.err.println(Canonical.render(buildJsonObject {
+                put("code",(failure?.code ?: Code.INTEGRITY).name)
+                put("message",failure?.message ?: "Maintenance failed in ${e.javaClass.simpleName}")
+            }))
+            exitProcess(1)
+        }
         return
     }
     if (args.firstOrNull() == "thermal-worker") {
@@ -169,8 +198,7 @@ fun main(args: Array<String>) {
         exited.await(10, java.util.concurrent.TimeUnit.SECONDS)
     })
     try {
-        val policies = Policies(mapOf("vlsi" to VlsiPolicies, "thermal" to ThermalPolicies,
-            "bench-physical" to BenchmarkPolicies, "bench-rtl" to BenchmarkPolicies))
+        val policies = installedPolicies()
         Repository(options.workspace, limits.diskMiB * MIB, policies).use { repo ->
             val governor = Governor(repo.workspace.root, limits)
             ProcessRunner(governor, Tools(options.tools)).use { runner ->

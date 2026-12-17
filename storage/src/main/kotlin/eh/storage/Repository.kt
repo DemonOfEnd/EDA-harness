@@ -113,18 +113,33 @@ class Repository(
         load(c, project, id)
     }
 
-    fun evidence(project: String, proof: String): Evidence = db.read { c ->
-        ensure(c.value("SELECT 1 FROM proofs WHERE project=? AND hash=?", project, validHash(proof)) != null,
-            Code.NOT_FOUND) { "Unknown proof" }
-        val ev = cas.decode<Evidence>(objectRef(c, project, proof))
-        ev.validate(load(c, project, ev.revision), ev.policy)
-        ev
-    }
+    fun evidence(project: String, proof: String): Evidence = verifiedInput(project,proof).second
 
     /** Detached candidates are accessible only through a project-owned proof. */
-    fun verifiedInput(project: String, proof: String): Pair<Revision,Evidence> {
-        val ev = evidence(project,proof)
-        return db.read { load(it,project,ev.revision) } to ev
+    fun verifiedInput(project: String, proof: String): Pair<Revision,Evidence> =
+        db.read { c -> proofRecord(c,project,proof) }
+
+    private fun proofRecord(c: Connection, project: String, proof: String): Pair<Revision,Evidence> {
+        val row = c.one("SELECT revision,policy,mode,accepted FROM proofs WHERE project=? AND hash=?",
+            key(project),validHash(proof)) {
+            listOf(it.getString(1),it.getString(2),it.getString(3),it.getString(4))
+        } ?: fail(Code.NOT_FOUND, "Unknown proof")
+        val rev = load(c,project,row[0])
+        val proofRef = objectRef(c,project,proof)
+        val ev = cas.decode<Evidence>(proofRef)
+        ev.validate(rev,policies.forRevision(rev,ev.policy.mode))
+        ensure(ev.hash() == proof && ev.policyHash == row[1] && ev.policy.mode.name == row[2] &&
+            row[3] == (if (ev.accepted()) "1" else "0"),Code.INTEGRITY) { "Proof index mismatch" }
+        val input = objectRef(c,project,row[0])
+        val manifest = Manifest(input,proofRef)
+        val record = objectRef(c,project,Canonical.hash(manifest))
+        ensure(cas.decode<Manifest>(record) == manifest,Code.INTEGRITY) { "Proof manifest mismatch" }
+        val refs = c.query("""SELECT r.name,r.hash,o.bytes FROM refs r JOIN objects o ON r.hash=o.hash
+            WHERE r.project=? AND r.owner=?""",project,proof) {
+            it.getString(1) to Blob(it.getString(2),it.getLong(3))
+        }.toMap()
+        ensure(refs == references(rev,ev,input,proofRef,record),Code.INTEGRITY) { "Invalid proof-owned references" }
+        return rev to ev
     }
 
     fun published(project: String, hash: String): Publication? = db.read { c ->
@@ -169,11 +184,22 @@ class Repository(
         val input = cas.json(rev)
         val proof = cas.json(ev)
         val manifest = cas.json(Manifest(input, proof))
-        val refs = linkedMapOf("revision" to input, "proof" to proof, "manifest" to manifest)
-        rev.artifacts.forEach { refs["input/${it.name}"] = it.blob }
-        ev.checks.forEach { check -> check.artifacts.forEach { refs["${check.name}/${it.name}"] = it.blob } }
+        val refs = references(rev,ev,input,proof,manifest)
         refs.values.distinct().forEach(cas::verify)
         return Sealed(input, proof, manifest, refs)
+    }
+
+    private fun references(rev: Revision, ev: Evidence, input: Blob, proof: Blob, manifest: Blob): Map<String,Blob> {
+        val refs = linkedMapOf("revision" to input, "proof" to proof, "manifest" to manifest)
+        rev.artifacts.forEach { refs["input/${it.name}"] = it.blob }
+        ev.checks.forEach { check ->
+            check.artifacts.forEach {
+                ensure(refs.put("${check.name}/${it.name}",it.blob) == null,Code.INTEGRITY) {
+                    "Duplicate input or check reference"
+                }
+            }
+        }
+        return refs
     }
 
     fun attach(c: Connection, project: String, owner: String, name: String, blob: Blob) {
@@ -363,10 +389,9 @@ class Repository(
         val m = cas.decode<Manifest>(objectRef(c, project, pub.manifest))
         ensure(m.revision == objectRef(c, project, pub.revision) && m.evidence == objectRef(c, project, pub.proof),
             Code.INTEGRITY) { "Manifest reference mismatch" }
-        val body = load(c, project, pub.revision)
-        val evidence = cas.decode<Evidence>(m.evidence)
-        evidence.validate(body, evidence.policy)
-        ensure(evidence.accepted(), Code.INTEGRITY) { "Published revision lacks required evidence" }
+        val (body,evidence) = proofRecord(c,project,pub.proof)
+        ensure(evidence.revision == pub.revision && evidence.policy.mode != Mode.SIGN_OFF &&
+            evidence.accepted() && Canonical.hash(m) == pub.manifest, Code.INTEGRITY) { "Published revision lacks required evidence" }
         (body.artifacts + evidence.checks.flatMap { it.artifacts }).forEach {
             ensure(objectRef(c, project, it.blob.hash) == it.blob, Code.INTEGRITY) { "Incorrect artifact size" }
             cas.verify(it.blob)
@@ -401,12 +426,9 @@ class Repository(
                         prev = expected
                     }
                 }
-                stmt.executeQuery("SELECT project,hash,revision,policy,accepted FROM proofs").use { r ->
+                stmt.executeQuery("SELECT project,hash FROM proofs").use { r ->
                     while (r.next()) {
-                        val project = r.getString(1)
-                        val ev = cas.decode<Evidence>(objectRef(c, project, r.getString(2)))
-                        ev.validate(load(c, project, r.getString(3)), ev.policy)
-                        ensure(ev.policyHash == r.getString(4) && ev.accepted() == r.getBoolean(5), Code.INTEGRITY) { "Proof mismatch" }
+                        proofRecord(c,r.getString(1),r.getString(2))
                         proofs++
                     }
                 }
@@ -420,8 +442,14 @@ class Repository(
                             } ?: fail(Code.INTEGRITY, "Missing revision")
                             ensure(parent == row.second && load(c, project, row.first.revision).parent == parent,
                                 Code.INTEGRITY) { "Invalid parent chain" }
-                            validatePublication(c, project, row.first)
-                            parent = row.first.revision
+                            // All object contents, proof owners and policies have already been checked in this snapshot.
+                            val pub = row.first
+                            val manifest = Manifest(objectRef(c,project,pub.revision),objectRef(c,project,pub.proof))
+                            ensure(Canonical.hash(manifest) == pub.manifest &&
+                                c.value("""SELECT 1 FROM proofs WHERE project=? AND hash=? AND revision=?
+                                    AND accepted=1 AND mode<>'SIGN_OFF'""",project,pub.proof,pub.revision) != null,
+                                Code.INTEGRITY) { "Invalid publication binding" }
+                            parent = pub.revision
                             revisions++
                         }
                         ensure(parent == r.getString(2), Code.INTEGRITY) { "Broken head" }
@@ -429,8 +457,42 @@ class Repository(
                 }
             }
             ensure(c.value("SELECT count(*) FROM revisions")!!.toLong() == revisions, Code.INTEGRITY) { "Unreachable revisions" }
+            checkIndexes(c)
             Integrity(revisions, objects, bytes, events, proofs)
         }
+    }
+
+    private fun checkIndexes(c: Connection) {
+        fun absent(sql: String, description: String) {
+            ensure(c.value("$sql LIMIT 1") == null,Code.INTEGRITY) { description }
+        }
+        absent("""SELECT 1 FROM objects o WHERE NOT EXISTS (SELECT 1 FROM refs r WHERE r.hash=o.hash)""",
+            "Registered object without an owner")
+        absent("""SELECT 1 FROM requests q LEFT JOIN proofs p ON p.project=q.project AND p.hash=q.proof
+            LEFT JOIN revisions r ON r.project=q.project AND r.hash=q.result
+            WHERE (q.state='PUBLISHED' AND (r.hash IS NULL OR p.accepted IS NOT 1 OR q.proof IS NOT r.proof OR
+                   q.base IS NOT r.parent)) OR (q.state='REJECTED' AND p.accepted IS NOT 0)""",
+            "Incorrect request result")
+        absent("""SELECT 1 FROM revisions r LEFT JOIN audit a ON r.project=a.project AND r.manifest=a.subject
+            AND a.action='publish' WHERE a.hash IS NULL""","Missing publication event")
+        absent("""SELECT 1 FROM memory m LEFT JOIN proofs p ON m.project=p.project AND m.provenance=p.hash
+            WHERE (m.trust='VERIFIED' AND p.accepted IS NOT 1) OR (m.trust='REJECTED' AND p.accepted IS NOT 0)
+            OR m.trust NOT IN ('VERIFIED','REJECTED','OBSERVED')
+            OR NOT EXISTS (SELECT 1 FROM refs r WHERE r.project=m.project AND r.hash=m.provenance)""",
+            "Incorrect memory trust or provenance")
+        absent("""SELECT 1 FROM memory_technology t WHERE NOT EXISTS (
+            SELECT 1 FROM refs r WHERE r.project=t.project AND r.hash=t.manifest)""",
+            "Unknown memory technology")
+        absent("""SELECT 1 FROM memory m LEFT JOIN memory_search f ON f.rowid=m.id
+            WHERE f.title IS NOT m.title OR f.body IS NOT m.body""","Missing or stale memory search record")
+        absent("""SELECT 1 FROM memory_search f LEFT JOIN memory m ON m.id=f.rowid WHERE m.id IS NULL""",
+            "Unowned search record")
+        absent("""SELECT 1 FROM experiments x LEFT JOIN proofs p ON p.project=x.project AND p.hash=x.proof
+            LEFT JOIN refs r ON r.project=x.project AND r.owner=x.result AND r.name='measurement'
+            WHERE p.revision IS NOT x.revision OR r.hash IS NOT x.result""","Incorrect experiment reference")
+        absent("""SELECT 1 FROM refs r LEFT JOIN proofs p ON p.project=r.project AND p.hash=r.owner
+            WHERE p.hash IS NULL AND (r.hash<>r.owner OR r.name NOT IN ('experiment','measurement'))""",
+            "Unknown artifact owner")
     }
 
     override fun close() = maintenance.write { try { db.close() } finally { workspace.close() } }
