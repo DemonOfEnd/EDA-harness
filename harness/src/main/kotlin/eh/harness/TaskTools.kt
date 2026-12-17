@@ -14,7 +14,8 @@ class TaskTools(
     execute: (TaskContext, String, JsonObject) -> JsonObject
 ) : AutoCloseable {
     private val experiments = ExperimentTools(gateway)
-    private val queued = experiments.tools { name, args -> enqueue(name,args) }
+    private val benchmarks = Benchmarks(gateway)
+    private val queued = experiments.tools(::enqueue) + benchmarks.tools(::enqueue)
     private val operations = (catalogue + queued).filter { it.name in mutationOps + checks + setOf("optimize","experiment_run","benchmark_run") }
         .associateBy { it.name }
     private val params = operations.values.flatMap { it.fieldMap.entries }.associate { it.key to it.value } -
@@ -29,9 +30,10 @@ class TaskTools(
         if (ctx.last == null) ctx.progress(1, buildJsonObject { put("stage","validated") })
         val result = when (name) {
             "optimize", "experiment_run" -> experiments.execute(ctx,arguments)
+            "benchmark_run" -> benchmarks.run(ctx,arguments)
             else -> execute(ctx, name, arguments)
         }
-        if (name in checks && result["accepted"]?.jsonPrimitive?.boolean != true) {
+        if ((name in checks || name == "benchmark_run") && result["accepted"]?.jsonPrimitive?.boolean != true) {
             fail(Code.VERIFICATION_FAILED, "Required checks did not pass", result)
         }
         result
