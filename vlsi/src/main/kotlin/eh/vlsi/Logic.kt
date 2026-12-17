@@ -97,7 +97,8 @@ data class ConstraintsIR(val requiredOutputs: List<String>, val expectedRows: Li
 }
 
 object CircuitGraph {
-    fun build(circuit: Circuit, spec: Intent, technology: Technology, files: List<Artifact>): Graph {
+    fun build(circuit: Circuit, spec: Intent, technology: Technology, files: List<Artifact>,
+              transforms: List<Transformation>): Graph {
         val vertices = mutableListOf<Vertex>()
         val edges = linkedSetOf<Edge>()
         fun vertex(id: String, kind: String, label: String, vararg attrs: Pair<String, String>) {
@@ -141,6 +142,12 @@ object CircuitGraph {
             vertex("file/${file.name}", "representation", file.name, "sha256" to file.blob.hash, "ir" to file.representation)
             link("top", "representedBy", "file/${file.name}")
         }
+        val names = files.map { it.name }.toSet()
+        for (transform in transforms.filter { it.output in names }) {
+            transform.inputs.forEach { link("file/${transform.output}","derivedFrom","file/$it") }
+        }
+        if ("constraints.json" in names) link("truth","definedIn","file/constraints.json")
+        if ("technology.json" in names) link("tech","definedIn","file/technology.json")
         return Graph(vertices, edges.toList())
     }
 }

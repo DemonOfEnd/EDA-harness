@@ -67,7 +67,7 @@ class RepositoryTest {
         }
         Repository(root,quota,policies).use { r ->
             assertEquals(head,r.publication("demo"))
-            assertEquals("2",r.db.read { it.value("PRAGMA user_version") })
+            assertEquals("3",r.db.read { it.value("PRAGMA user_version") })
             assertEquals(listOf("branch","leaf","root"),r.graph.changes("demo",0,2,10))
             assertEquals(listOf("leaf"),r.graph.changes("demo",1,2,10))
             assertEquals(emptyList<String>(),r.graph.changes("demo",2,2,10))
@@ -164,6 +164,9 @@ class RepositoryTest {
             assertEquals("two", repo.graph.list("demo", 2, "parameter").single().label)
             assertEquals(2, repo.memory.search("demo", "nonempty").size)
             assertEquals(0, repo.memory.search("demo", "nonempty", Technology("example", "2", sha256("t"))).size)
+            val tech = repo.revision("demo").technology
+            assertEquals(2,repo.memory.search("demo","nonempty",tech).size)
+            assertTrue(repo.memory.search("demo","nonempty",tech.copy(manifest=sha256("different bytes"))).isEmpty())
             assertEquals(2L, repo.rebuild("demo"))
             assertEquals("one", repo.graph.list("demo", 1, "parameter").single().label)
             repo.open("separate")

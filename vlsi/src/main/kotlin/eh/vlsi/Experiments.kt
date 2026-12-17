@@ -120,7 +120,7 @@ class Experiments(
             repo.memory.record(c, ctx.project, MemoryRecord(MemoryKind.OPTIMIZATION, "vlsi/${spec.gate.name}",
                 base.technology.id, base.technology.version, Trust.OBSERVED, "${spec.gate.name} ${plan.objective} ${blob.hash.take(16)}",
                 "Reference ${plan.baseline}, $count trials, ${report.pareto.size} Pareto points. " +
-                    "Selected proof ${selected?.measurement?.proof ?: "none"}. ${report.stop}.", blob.hash))
+                    "Selected proof ${selected?.measurement?.proof ?: "none"}. ${report.stop}.", blob.hash,base.technology.manifest))
             c.audit(ctx.project, "experiment", blob.hash)
         }
         buildJsonObject {

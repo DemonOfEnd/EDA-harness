@@ -40,7 +40,7 @@ internal fun auditHash(previous: String, time: Long, project: String, action: St
     Canonical.hash(listOf(previous, time.toString(), project, action, subject))
 
 // Storage migrations are independent of the immutable wire and CAS schemas.
-private const val DATABASE_VERSION = 2
+private const val DATABASE_VERSION = 3
 
 class Database(private val workspace: Workspace) : Closeable {
     private val lock = ReentrantLock(true)
@@ -76,6 +76,18 @@ class Database(private val workspace: Workspace) : Closeable {
                         s.execute("CREATE INDEX edges_added ON edges(project,start,src,dst) WHERE start>1")
                         s.execute("CREATE INDEX edges_removed ON edges(project,stop,src,dst) WHERE stop IS NOT NULL")
                         s.execute("PRAGMA user_version=2")
+                    }
+                }
+                if (version < 3) {
+                    c.createStatement().use { s ->
+                        s.execute("""CREATE TABLE IF NOT EXISTS memory_technology(
+                            project TEXT NOT NULL REFERENCES projects(id), provenance TEXT NOT NULL REFERENCES objects(hash),
+                            manifest TEXT NOT NULL REFERENCES objects(hash), PRIMARY KEY(project,provenance)) WITHOUT ROWID""")
+                        // Only legacy evidence with a uniquely named technology artifact can be scoped safely.
+                        s.execute("""INSERT OR IGNORE INTO memory_technology(project,provenance,manifest)
+                            SELECT p.project,p.hash,r.hash FROM proofs p JOIN refs r
+                            ON p.project=r.project AND p.hash=r.owner AND r.name='input/technology.json'""")
+                        s.execute("PRAGMA user_version=3")
                     }
                 }
             }

@@ -107,18 +107,19 @@ class VlsiDomain(
         transforms += projection(listOf("extracted.tsv", "constraints.json"), "logic.json", "conduction", "timing and analog behavior")
         transforms += projection(listOf("extracted.tsv"), "switches.v", "switch-model", "dimensions and parasitics")
         if (layout) physical.build(actual,files,transforms,gds)
-        val nextGraph = CircuitGraph.build(actual,spec,techRef,files)
+        val nextGraph = CircuitGraph.build(actual,spec,techRef,files,transforms)
         val change = incrementalFrom?.let { prior ->
             ensure(prior.project == project && prior.hash() == base && prior.domain == "vlsi",Code.CONFLICT) { "Graph parent changed" }
-            val old = CircuitGraph.build(circuit(prior),intent(prior),prior.technology,prior.artifacts.filterNot { it.name == "graph.ehg" })
+            val old = CircuitGraph.build(circuit(prior),intent(prior),prior.technology,prior.artifacts.filterNot { it.name == "graph.ehg" },prior.transforms)
             val priorGraph = prior.artifact("graph.ehg")
             // Full snapshots from older schema versions must be refreshed before using a sparse difference.
-            if (priorGraph.mediaType != PATCH_MEDIA && old.snapshotHash() != priorGraph.blob.hash) null
+            val compatible = prior.transforms.singleOrNull { it.output == priorGraph.name }?.version == "2"
+            if (!compatible || (priorGraph.mediaType != PATCH_MEDIA && old.snapshotHash() != priorGraph.blob.hash)) null
             else GraphEdit.between(priorGraph.blob,old,nextGraph)
         }
         val graph = if (change == null) cas.graph(nextGraph) else cas.graphEdit(change)
         transforms += projection(files.map { it.name }.sorted(), graph.name,
-            if (change == null) "semantic-index" else "semantic-index-delta","artifact byte content")
+            if (change == null) "semantic-index" else "semantic-index-delta","artifact byte content").copy(version="2")
         files += graph
         return Revision(project, base, "vlsi", techRef, files.sortedBy { it.name }, transforms)
     }

@@ -13,12 +13,13 @@ enum class Trust { VERIFIED, REJECTED, OBSERVED }
 @Serializable
 data class MemoryRecord(
     val kind: MemoryKind, val scope: String, val technology: String, val technologyVersion: String,
-    val trust: Trust, val title: String, val body: String, val provenance: String
+    val trust: Trust, val title: String, val body: String, val provenance: String, val technologyManifest: String?
 ) {
     init {
         entity(scope)
         key(technology)
         validHash(provenance)
+        technologyManifest?.let(::validHash)
         ensure(title.length in 1..256 && body.length in 1..8192 && technologyVersion.isNotBlank()) { "Invalid engineering record" }
     }
 }
@@ -31,6 +32,13 @@ class EngineeringMemory(private val db: Database) {
         }
         ensure(c.value("SELECT 1 FROM refs WHERE project=? AND hash=? LIMIT 1", project, provenance) != null,
             Code.INTEGRITY) { "Unknown memory provenance" }
+        val manifest = technologyManifest ?: fail(Code.INTEGRITY,"Missing memory technology")
+        ensure(c.value("SELECT 1 FROM refs WHERE project=? AND hash=? LIMIT 1",project,manifest) != null,
+            Code.INTEGRITY) { "Unreferenced technology" }
+        c.change("INSERT OR IGNORE INTO memory_technology(project,provenance,manifest) VALUES(?,?,?)",
+            project,provenance,manifest)
+        ensure(c.value("SELECT manifest FROM memory_technology WHERE project=? AND provenance=?",project,provenance) == manifest,
+            Code.INTEGRITY) { "Conflicting memory technology" }
         val added = c.change("""INSERT INTO memory(project,kind,scope,technology,tech_version,trust,title,body,provenance,updated)
             VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(project,kind,scope,provenance,title) DO NOTHING""",
             project, kind.name, scope, technology, technologyVersion, trust.name, title, body, provenance, System.currentTimeMillis())
@@ -48,9 +56,10 @@ class EngineeringMemory(private val db: Database) {
         val args = mutableListOf<Any>(key(project))
         val where = mutableListOf("m.project=?")
         if (technology != null) {
-            where += "m.technology=? AND m.tech_version=?"
+            where += "m.technology=? AND m.tech_version=? AND t.manifest=?"
             args += technology.id
             args += technology.version
+            args += technology.manifest
         }
         if (kind != null) { where += "m.kind=?"; args += kind.name }
         if (scope != null) { where += "m.scope=?"; args += entity(scope) }
@@ -60,11 +69,12 @@ class EngineeringMemory(private val db: Database) {
             "JOIN memory_search ON memory_search.rowid=m.id"
         } else ""
         args += limit
-        c.query("""SELECT kind,scope,technology,tech_version,trust,m.title,m.body,provenance FROM memory m $join
+        c.query("""SELECT m.kind,m.scope,m.technology,m.tech_version,m.trust,m.title,m.body,m.provenance,t.manifest
+            FROM memory m LEFT JOIN memory_technology t ON t.project=m.project AND t.provenance=m.provenance $join
             WHERE ${where.joinToString(" AND ")} ORDER BY ${if (terms.isEmpty()) "" else "rank,"} m.id DESC LIMIT ?""",
             *args.toTypedArray()) {
             MemoryRecord(MemoryKind.valueOf(it.getString(1)), it.getString(2), it.getString(3), it.getString(4),
-                Trust.valueOf(it.getString(5)), it.getString(6), it.getString(7), it.getString(8))
+                Trust.valueOf(it.getString(5)), it.getString(6), it.getString(7), it.getString(8),it.getString(9))
         }
     }
 }

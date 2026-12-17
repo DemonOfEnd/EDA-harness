@@ -121,6 +121,23 @@ class Repository(
         ev
     }
 
+    /** Detached candidates are accessible only through a project-owned proof. */
+    fun verifiedInput(project: String, proof: String): Pair<Revision,Evidence> {
+        val ev = evidence(project,proof)
+        return db.read { load(it,project,ev.revision) } to ev
+    }
+
+    fun published(project: String, hash: String): Publication? = db.read { c ->
+        if (c.value("SELECT 1 FROM revisions WHERE project=? AND hash=?",key(project),validHash(hash)) != null)
+            publication(c,project,hash) else null
+    }
+
+    fun failedProofs(project: String, revision: String, limit: Int): List<String> = db.read { c ->
+        ensure(limit in 1..101) { "Invalid proof limit" }
+        c.query("""SELECT hash FROM proofs WHERE project=? AND revision=? AND accepted=0
+            ORDER BY created DESC,hash LIMIT ?""",key(project),validHash(revision),limit) { it.getString(1) }
+    }
+
     private fun reserve(project: String, base: String?, token: String, request: String): Publication? = db.write { c ->
         key(token)
         validHash(request)
@@ -185,7 +202,30 @@ class Repository(
             ev.checks.flatMap { it.findings }.joinToString(" ") { it.message }
         memory.record(c, project, MemoryRecord(kind, rev.domain, rev.technology.id, rev.technology.version,
             if (ev.accepted()) Trust.VERIFIED else Trust.REJECTED, "${ev.policy.mode} ${sealed.revision.hash.take(16)}",
-            report.take(8192), proof))
+            report.take(8192), proof,rev.technology.manifest))
+        if (published && ev.accepted()) {
+            val tech = rev.technology
+            fun remember(type: MemoryKind, item: Artifact, label: String, text: String, trust: Trust) {
+                memory.record(c,project,MemoryRecord(type,"${rev.domain}/${item.representation}",tech.id,tech.version,
+                    trust,"$label ${item.name}",text.take(8192),proof,tech.manifest))
+            }
+            for (file in rev.artifacts) {
+                val summary = "${file.name} sha256=${file.blob.hash} revision=${sealed.revision.hash}"
+                val details = if (file.mediaType == "application/json" && file.blob.bytes <= 4096L &&
+                    file.representation in setOf("intent","architecture","constraint","technology")) {
+                    "$summary " + Canonical.render(cas.decode<kotlinx.serialization.json.JsonElement>(file.blob))
+                } else summary
+                when (file.representation) {
+                    "intent" -> remember(MemoryKind.DECISION,file,"Selected",details,Trust.OBSERVED)
+                    "constraint","technology" -> remember(MemoryKind.CONSTRAINT,file,"Applied",details,Trust.OBSERVED)
+                    "architecture" -> if (ev.policy.mode != Mode.QUICK)
+                        remember(MemoryKind.PATTERN,file,"Architecture",details,Trust.VERIFIED)
+                    "schematic" -> if (ev.policy.mode != Mode.QUICK && file.native)
+                        remember(MemoryKind.SUBCIRCUIT,file,"Reusable schematic",
+                            "$summary policy=${ev.policyHash}. Revalidate in the receiving design.",Trust.VERIFIED)
+                }
+            }
+        }
         c.audit(project, if (ev.accepted()) "verified" else "rejected", proof)
     }
 

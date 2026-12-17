@@ -117,6 +117,11 @@ class Gateway(val repo: Repository, val runner: ProcessRunner, val options: Opti
         val seq = repo.publication(p, a.opt("revision")).sequence
         return when (operation) {
             "counts" -> json(repo.graph.counts(p, seq))
+            "changes" -> {
+                val since = repo.publication(p,a.string("since"))
+                val ids = repo.graph.changes(p,since.sequence,seq,limit+1)
+                buildJsonObject { put("entities",json(ids.take(limit))); put("truncated",ids.size>limit) }
+            }
             "list" -> json(repo.graph.list(p, seq, a.opt("kind"), a.opt("after") ?: "", limit))
             "cycle" -> {
                 val (witness, partial) = repo.graph.cycle(p, seq, a.string("start"), a.opt("relation"), limit * 20)
@@ -201,6 +206,7 @@ class Gateway(val repo: Repository, val runner: ProcessRunner, val options: Opti
     }
 
     private val primary = listOf(
+        ContextCompiler(repo).tool,
         Tool("engine_capabilities", "Discover engines, gates, client features and execution limits.", emptyList(), emptyMap(),
             projectScoped = false) { capabilities() },
         Tool("project_open", "Open or initialize a named project in the server workspace.", emptyList(), emptyMap(), true) {
@@ -219,8 +225,8 @@ class Gateway(val repo: Repository, val runner: ProcessRunner, val options: Opti
         },
         Tool("project_query", "Page history and graph entities or traverse dependency paths. Impact follows incoming edges.",
             listOf("operation"), optionalRevision + mapOf(
-                "operation" to textField(options = listOf("history","list","counts","impact","path","cycle","subgraph")),
-                "kind" to identifier, "after" to entityId, "start" to entityId, "destination" to entityId,
+                "operation" to textField(options = listOf("history","list","counts","impact","path","cycle","subgraph","changes")),
+                "since" to digest, "kind" to identifier, "after" to entityId, "start" to entityId, "destination" to entityId,
                 "relation" to identifier, "depth" to numberField(0,64), "limit" to numberField(1,100)), action = ::query),
         Tool("design_inspect", "Read ports and a bounded page of the reopened native circuit.", emptyList(),
             optionalRevision + mapOf("offset" to numberField(0,1000000), "limit" to numberField(1,100)), action = ::inspect),
