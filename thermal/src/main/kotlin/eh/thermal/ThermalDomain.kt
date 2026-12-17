@@ -11,6 +11,13 @@ import kotlin.math.abs
 data class Conditions(val name: String, val ambientK: Double, val limitK: Double)
 
 object ThermalPolicies : PolicySource {
+    override fun forRevision(revision: Revision, mode: Mode): Policy {
+        val base = forDomain(revision.domain,mode)
+        return if (revision.artifacts.any { it.name == "worker.json" })
+            base.copy(required=(base.required+listOf("worker-delivery","reference-solve")).distinct().sorted())
+        else base
+    }
+
     override fun forDomain(domain: String, mode: Mode): Policy {
         ensure(domain == "thermal",Code.UNSUPPORTED) { "Unsupported thermal domain" }
         val checks = mutableListOf("model","power-balance","temperature-limit")
@@ -49,17 +56,24 @@ class ThermalDomain(private val repo: Repository, private val registry: Registry
     fun solution(rev: Revision) = cas.decode<Solution>(rev.artifact("temperatures.json").blob)
     private fun conditions(input: Network) = Conditions(input.name,input.ambientK,input.limitK)
 
-    fun create(project: String, parent: Revision?, request: Network): Revision = governor.reserve(backend.resources,token) {
+    fun create(project: String, parent: Revision?, request: Network, dispatch: ThermalDispatch? = null): Revision {
         ensure(parent == null || parent.domain == "thermal",Code.CONFLICT) { "Project domain is fixed" }
         val input = request.ordered()
         val native = data("network.json",input,"thermal-network",true)
         val tech = data("technology.json",model,"technology",true)
         val limit = data("constraints.json",conditions(input),"constraint")
-        val port = FilesPort(cas,token,listOf(native))
-        val response = registry.invoke(backend.id,"solve",JsonObject(emptyMap()),port)
-        val temperatures = port.file("temperatures.json")
-        ensure(response["temperatures"]?.jsonPrimitive?.content == temperatures.blob.hash && port.written.size == 1,
-            Code.ENGINE_ERROR) { "Thermal provider returned an inconsistent result" }
+        token.check()
+        val remote = dispatch?.solve(input,backend)
+        val receipt = remote?.second?.let { data("worker.json",it,"delivery",true) }
+        val temperatures = if (remote != null) data("temperatures.json",remote.first,"temperatures")
+        else governor.reserve(backend.resources,token) {
+            val port = FilesPort(cas,token,listOf(native))
+            val response = registry.invoke(backend.id,"solve",JsonObject(emptyMap()),port)
+            val solved = port.file("temperatures.json")
+            ensure(response["temperatures"]?.jsonPrimitive?.content == solved.blob.hash && port.written.size == 1,
+                Code.ENGINE_ERROR) { "Thermal provider returned an inconsistent result" }
+            solved
+        }
         val output = cas.decode<Solution>(temperatures.blob)
         val vertices = mutableListOf(Vertex("top","module",input.name),Vertex("air","boundary","ambient",
             buildJsonObject { put("temperatureK",input.ambientK) }),Vertex("limit","constraint","temperature limit",
@@ -91,17 +105,18 @@ class ThermalDomain(private val repo: Repository, private val registry: Registry
         val transforms = listOf(
             Transformation(listOf(native.name),limit.name,"requirements","1",Fidelity.PROJECTION,
                 listOf("validated thermal network"),listOf("component topology")),
-            Transformation(listOf(native.name,tech.name),temperatures.name,"solve",backend.version,Fidelity.PROJECTION,
+            Transformation(listOfNotNull(native.name,tech.name,receipt?.name),temperatures.name,
+                if (remote == null) "solve" else "worker-solve",backend.version,Fidelity.PROJECTION,
                 listOf("positive resistances","every component anchored"),listOf("thermal topology and floating point rounding")),
             Transformation(listOf(native.name,limit.name,tech.name,temperatures.name),graph.name,"thermal-index","1",
                 Fidelity.PROJECTION,listOf("solved temperatures"),listOf("artifact bytes")))
-        Revision(project,parent?.hash(),"thermal",Technology("thermal-lumped",model.version,tech.blob.hash),
-            listOf(native,limit,tech,temperatures,graph).sortedBy { it.name },transforms)
+        return Revision(project,parent?.hash(),"thermal",Technology("thermal-lumped",model.version,tech.blob.hash),
+            listOfNotNull(native,limit,tech,temperatures,graph,receipt).sortedBy { it.name },transforms)
     }
 
     override fun verify(candidate: Revision, policy: Policy): Evidence = governor.reserve(Resources(1,96,1,1),token) {
         token.check()
-        ensure(policy == ThermalPolicies.forDomain(candidate.domain,policy.mode),Code.POLICY) { "Unexpected thermal policy" }
+        ensure(policy == ThermalPolicies.forRevision(candidate,policy.mode),Code.POLICY) { "Unexpected thermal policy" }
         val input = network(candidate)
         val solved = solution(candidate)
         val temperatures = solved.temperatureK
@@ -119,6 +134,13 @@ class ThermalDomain(private val repo: Repository, private val registry: Registry
         test("model",structure,if (structure) "All ${ids.size} nodes have an anchored solution in kelvin"
             else "Unknown node, technology, condition or nonphysical temperature",candidate.artifact("network.json"))
         if (structure) {
+            if ("worker-delivery" in policy.required) {
+                val file = candidate.artifact("worker.json")
+                val receipt = cas.decode<WorkerReceipt>(file.blob)
+                val ok = receipt.matches(input,candidate.artifact("temperatures.json").blob)
+                test("worker-delivery",ok,if (ok) "Bound worker inputs and output to request ${receipt.request}"
+                    else "Worker receipt mismatch",file)
+            }
             val balance = ThermalReference.balance(input,solved)
             val tolerance = 1e-8 + balance.getValue("inputW") * 1e-10
             val balanced = maxOf(balance.getValue("netResidualW"),balance.getValue("maxResidualW")) <= tolerance

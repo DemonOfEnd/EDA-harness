@@ -5,6 +5,7 @@ import eh.kernel.*
 import eh.storage.*
 import eh.vlsi.*
 import eh.thermal.ThermalPolicies
+import eh.thermal.ThermalDispatch
 import io.modelcontextprotocol.json.McpJsonDefaults
 import io.modelcontextprotocol.json.McpJsonMapper
 import io.modelcontextprotocol.server.McpServer
@@ -24,6 +25,9 @@ class Options(args: Array<String>) {
     var electric = Path.of("vendor/electric/electric-9.08.1.jar").toAbsolutePath().normalize()
     var limits: Limits? = null
     var readOnly = false
+    var exchange: Path? = null
+    var exchangeKey: Path? = null
+    var workerOnce = false
     var maxCandidates = 5
     val tools = mutableListOf<Path>()
 
@@ -33,6 +37,9 @@ class Options(args: Array<String>) {
         while (index < args.size) {
             when (val option = args[index++]) {
                 "--workspace" -> workspace = next()
+                "--exchange" -> exchange = next()
+                "--exchange-key" -> exchangeKey = next()
+                "--once" -> workerOnce = true
                 "--electric" -> electric = next()
                 "--tool-dir" -> tools.add(next())
                 "--limits" -> limits = Canonical.parse<Limits>(Files.readString(next()))
@@ -42,7 +49,10 @@ class Options(args: Array<String>) {
                 else -> fail(Code.INVALID_INPUT, "Unknown option $option")
             }
         }
+        ensure((exchange == null) == (exchangeKey == null)) { "Specify both exchange directory and private key" }
     }
+
+    fun transport(): FileExchange? = exchange?.let { FileExchange(it,exchangeKey!!) }
 }
 
 /** SDK 2.2 validates before invoking a handler. Preserve that validation and add our error contract. */
@@ -120,10 +130,36 @@ private fun serve(gateway: Gateway, readOnly: Boolean, shutdown: CountDownLatch)
 
 fun main(args: Array<String>) {
     if ("--help" in args) {
-        System.err.println("engineering-harness [--workspace DIR] [--electric JAR] [--tool-dir DIR] [--limits FILE] [--max-candidates N] [--read-only]")
+        System.err.println("engineering-harness [--workspace DIR] [--electric JAR] [--tool-dir DIR] [--limits FILE] [--max-candidates N] [--read-only] [--exchange DIR --exchange-key FILE]")
+        System.err.println("engineering-harness thermal-worker --exchange DIR --exchange-key FILE [--limits FILE] [--once]")
         return
     }
+    if (args.firstOrNull() == "thermal-worker") {
+        val options = Options(args.drop(1).toTypedArray())
+        val transport = options.transport() ?: fail(Code.POLICY,"Worker requires an exchange and a private key")
+        val dir = options.exchange!!.toRealPath()
+        val governor = Governor(dir,options.limits ?: Limits.adaptive(Hardware.discover(dir)))
+        val idle = Cancellation(governor.limits.taskSeconds)
+        while (true) {
+            if (options.workerOnce) idle.check()
+            val processed = try { ThermalDispatch.workOnce(transport,governor) }
+            catch (e: HarnessFailure) {
+                if (e.code != Code.CANCELLED) throw e
+                false
+            }
+            if (processed && options.workerOnce) return
+            if (!processed) Thread.sleep(150)
+        }
+    }
     val options = Options(args)
+    ensure(!options.workerOnce) { "--once applies only to thermal-worker" }
+    options.exchange?.let { dir ->
+        val workspace = options.workspace.toFile().canonicalFile.toPath()
+        val exchange = dir.toRealPath()
+        ensure(!exchange.startsWith(workspace) && !workspace.startsWith(exchange) &&
+            !options.exchangeKey!!.toRealPath().startsWith(workspace),
+            Code.POLICY) { "Keep the exchange and key outside the controller state tree" }
+    }
     val hw = Hardware.discover(options.workspace.toFile().let { generateSequence(it) { f -> f.parentFile }.first { f -> f.exists() }.toPath() })
     val limits = options.limits ?: Limits.adaptive(hw)
     val shutdown = CountDownLatch(1)

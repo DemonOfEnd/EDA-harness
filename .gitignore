@@ -156,6 +156,11 @@ local.properties
 *.pyc
 *.log
 *.tmp
+*.key
+*.request
+*.lease
+*.result
+*.cancel
 *.swp
 *~
 .DS_Store

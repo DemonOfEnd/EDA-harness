@@ -50,7 +50,8 @@ class Gateway(val repo: Repository, val runner: ProcessRunner, val options: Opti
     private fun domain(token: Cancellation) = VlsiDomain(repo, runner, options.electric, token)
     private fun budget() = Cancellation(governor.limits.taskSeconds)
 
-    private fun mutate(name: String, a: JsonObject, token: Cancellation = budget(), beforePublish: () -> Unit = token::check): JsonElement {
+    private fun mutate(name: String, a: JsonObject, token: Cancellation = budget(), beforePublish: () -> Unit = token::check,
+                       task: TaskContext? = null): JsonElement {
         val project = a.string("project")
         val key = a.string("idempotencyKey")
         val base = a.opt("base")
@@ -63,7 +64,7 @@ class Gateway(val repo: Repository, val runner: ProcessRunner, val options: Opti
         } else if (name in setOf("thermal_create","thermal_patch")) {
             val engine = thermal.domain(token)
             repo.mutate(project,base,key,hash,mode,engine,beforePublish) { prior ->
-                thermal.candidate(name,a,prior,engine)
+                thermal.candidate(name,a,prior,engine,task)
             }
         } else {
             val vlsi = domain(token)
@@ -220,6 +221,7 @@ class Gateway(val repo: Repository, val runner: ProcessRunner, val options: Opti
         put("limits", json(governor.limits))
         put("reserved", json(governor.reserved))
         put("strictOsIsolation", false)
+        put("thermalWorkerEnabled",thermal.canDelegate)
         val electric = domain(budget()).electric.capabilities()
         put("electric", json(electric))
         put("backends",json((thermal.providers + electric).sortedBy { it.id }))
@@ -308,7 +310,7 @@ class Gateway(val repo: Repository, val runner: ProcessRunner, val options: Opti
     private val taskApi = TaskTools(this, primary) { ctx, op, args ->
         when (op) {
             "verify", "simulate" -> verify(args, op == "simulate", ctx.token).jsonObject
-            else -> mutate(op, args, ctx.token, ctx::beforePublish).jsonObject
+            else -> mutate(op, args, ctx.token, ctx::beforePublish,ctx).jsonObject
         }
     }
     val tools = primary + taskApi.tools
