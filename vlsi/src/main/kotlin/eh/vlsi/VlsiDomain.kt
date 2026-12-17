@@ -7,12 +7,19 @@ import kotlinx.serialization.json.*
 import java.nio.file.Path
 
 object VlsiPolicies : PolicySource {
+    override fun forRevision(revision: Revision, mode: Mode) = applicable(revision.domain,mode,revision.artifacts.any { it.representation == "layout" })
+
+    fun applicable(domain: String, mode: Mode, physical: Boolean): Policy {
+        val standard = forDomain(domain,mode)
+        return if (!physical) standard else standard.copy(required = (standard.required + Physical.required).distinct().sorted())
+    }
+
     override fun forDomain(domain: String, mode: Mode): Policy {
         ensure(domain == "vlsi", Code.UNSUPPORTED) { "Unknown domain" }
         val checks = mutableSetOf("structure", "erc", "reopen", "schematic-drc", "truth")
         if (mode != Mode.QUICK) checks += listOf("simulation", "equivalence")
         if (mode == Mode.RESEARCH || mode == Mode.SIGN_OFF) checks += listOf("area", "transient", "pvt")
-        if (mode == Mode.SIGN_OFF) checks += listOf("layout-drc", "ncc", "timing", "properties", "partition-equivalence")
+        if (mode == Mode.SIGN_OFF) checks += Physical.required + listOf("timing", "properties", "partition-equivalence")
         return Policy(mode, checks.sorted(), buildJsonObject {
             put("contract", "eh-cmos-1")
             put("allowUnknownLogic", false)
@@ -33,6 +40,7 @@ class VlsiDomain(
     private val digital = Digital(repo, runner, token)
     private val analog = Analog(repo, runner, token)
     private val formal = Formal(repo, runner, token)
+    private val physical = Physical(repo, electric, token)
 
     private inline fun <reified T> data(name: String, value: T, ir: String, native: Boolean = false) =
         Artifact(name, cas.json(value), "application/json", ir, native)
@@ -46,17 +54,18 @@ class VlsiDomain(
         return port
     }
 
-    fun create(project: String, base: String?, intent: Intent, requested: Circuit = intent.build()): Revision {
+    fun create(project: String, base: String?, intent: Intent, requested: Circuit = intent.build(),
+               layout: Boolean = false): Revision {
         token.check()
         ensure(requested.name == intent.name && requested.ports == intent.gate.interfacePorts()) { "Incorrect interface" }
         val input = Artifact("circuit.tsv", cas.put(requested.tsv()), "text/tab-separated-values", "circuit", true)
         val port = FilesPort(cas, token, listOf(input))
         electric.execute("create", buildJsonObject {}, port)
         val native = port.file("design.jelib")
-        return compose(project, base, intent, input, native, read(native), false)
+        return compose(project, base, intent, input, native, read(native), false, layout, null)
     }
 
-    fun importNative(project: String, base: String?, gate: Gate, bytes: ByteArray): Revision {
+    fun importNative(project: String, base: String?, gate: Gate, bytes: ByteArray, layout: Boolean = false, gds: ByteArray? = null): Revision {
         val native = Artifact("design.jelib", cas.put(bytes), "application/vnd.electric.jelib", "schematic", true)
         val extracted = read(native)
         val actual = Circuit.parse(extracted.text("extracted.tsv"))
@@ -64,11 +73,11 @@ class VlsiDomain(
         val p = actual.devices.firstOrNull { it.type == Polarity.P } ?: fail(Code.INVALID_INPUT, "Missing pMOS")
         val spec = Intent(actual.name, gate, n.width, p.width, n.length)
         val projection = Artifact("circuit.tsv", cas.put(actual.tsv()), "text/tab-separated-values", "circuit")
-        return compose(project, base, spec, projection, native, extracted, true)
+        return compose(project, base, spec, projection, native, extracted, true, layout || gds != null, gds)
     }
 
     private fun compose(project: String, base: String?, spec: Intent, source: Artifact, native: Artifact,
-                        read: FilesPort, imported: Boolean): Revision {
+                        read: FilesPort, imported: Boolean, layout: Boolean, gds: ByteArray?): Revision {
         val actual = Circuit.parse(read.text("extracted.tsv"))
         val gate = spec.gate
         val table = Conduction.evaluate(actual, gate)
@@ -96,6 +105,7 @@ class VlsiDomain(
         transforms += projection(listOf("intent.json"), "constraints.json", "requirements", "sizing and topology")
         transforms += projection(listOf("extracted.tsv", "constraints.json"), "logic.json", "conduction", "timing and analog behavior")
         transforms += projection(listOf("extracted.tsv"), "switches.v", "switch-model", "dimensions and parasitics")
+        if (layout) physical.build(actual,files,transforms,gds)
         val graph = cas.graph(CircuitGraph.build(actual, spec, techRef, files))
         transforms += projection(files.map { it.name }.sorted(), graph.name, "semantic-index", "artifact byte content")
         files += graph
@@ -145,6 +155,14 @@ class VlsiDomain(
         val area = actual.devices.sumOf { it.width.toLong() * it.length }.toDouble()
         local("area", area > 0, "Sum of MOS gate areas. Excludes routing and cell whitespace",
             extracted.file("extracted.tsv"), measurements = mapOf("gateArea" to Quantity(area, "lambda^2")))
+        if (policy.required.any { it in Physical.required }) {
+            checks += if (candidate.artifacts.none { it.name == "layout.jelib" }) {
+                Physical.required.map { Check(it,Outcome.NOT_RUN,"electric","9.08",buildJsonObject {},
+                    listOf(Diagnostic("NO_LAYOUT","Attach a verified layout before sign-off",Severity.ERROR))) }
+            } else try {
+                physical.verify(candidate,spec.name)
+            } catch (e: HarnessFailure) { Physical.required.map { incident(it,"electric",e,"9.08") } }
+        }
         val remaining = policy.required - checks.map { it.name }.toSet()
         for (name in remaining.sortedBy { it == "pvt" }) {
             token.check()

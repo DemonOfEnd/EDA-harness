@@ -10,7 +10,7 @@ import java.nio.file.Files
 class Experiments(
     private val repo: Repository, private val runner: ProcessRunner, private val domain: VlsiDomain
 ) {
-    private val policy = VlsiPolicies.forDomain("vlsi", Mode.RESEARCH)
+    private lateinit var policy: Policy
 
     private fun environment(token: Cancellation): Map<String, String> = repo.workspace.transient { dir ->
         val values = sortedMapOf("electric" to ELECTRIC_SHA, "policy" to policy.hash(),
@@ -46,7 +46,7 @@ class Experiments(
     }
 
     private fun measure(ctx: TaskContext, key: String, intent: Intent, base: Revision, reference: Boolean): MeasuredDesign {
-        val candidate = if (reference) base else domain.create(ctx.project, base.hash(), intent)
+        val candidate = if (reference) base else domain.create(ctx.project, base.hash(), intent, layout = "layout-drc" in policy.required)
         val ev = repo.evaluate(candidate, Mode.RESEARCH, domain)
         ctx.check()
         val unresolved = ev.checks.firstOrNull { it.status !in listOf(Outcome.PASS, Outcome.FAIL) }
@@ -74,6 +74,7 @@ class Experiments(
         ensure(base.domain == "vlsi" && base.technology.manifest == Canonical.hash(TechnologyIR()), Code.UNSUPPORTED) {
             "Incompatible reference technology"
         }
+        policy = VlsiPolicies.forRevision(base,Mode.RESEARCH)
         val spec = domain.intent(base)
         ensure(spec.build() == domain.circuit(base), Code.UNSUPPORTED) {
             "Uniform sizing cannot preserve custom terminal or device overrides"
@@ -91,6 +92,11 @@ class Experiments(
             ctx.check()
             val intent = search.next() ?: break
             val key = Canonical.hash(listOf("eh-measure-1", environmentId, plan.baseline, Canonical.hash(intent)))
+            if ("layout-drc" in policy.required && (intent.nWidth !in 3..10 || intent.pWidth !in 3..10)) {
+                if (plan.sweep.isNotEmpty()) fail(Code.UNSUPPORTED,"Sweep point is outside physical sizing bounds")
+                search.skipGeometry(intent)
+                continue
+            }
             val sample = cached(ctx.project,key,intent,base)?.also { hits++ } ?: measure(ctx,key,intent,base,count == 0)
             if (count == 0 && sample.metrics == null) fail(Code.VERIFICATION_FAILED, "Baseline failed independent checks",
                 buildJsonObject { put("proof", sample.proof) })

@@ -10,6 +10,7 @@ import java.util.Base64
 private val designName = textField(48, "^[A-Za-z][A-Za-z0-9_]{0,47}$")
 private val dimension = numberField(1, 10000)
 private val change = mapOf("idempotencyKey" to identifier, "base" to digest, "mode" to enumField<Mode>())
+private val layoutField = mapOf("layout" to boolField())
 private val optionalRevision = mapOf("revision" to digest)
 private val parameters = mapOf("nWidth" to dimension, "pWidth" to dimension, "length" to dimension,
     "topology" to enumField<Topology>())
@@ -49,6 +50,7 @@ class Gateway(val repo: Repository, val runner: ProcessRunner, val options: Opti
         val base = a.opt("base")
         val mode = a.mode()
         val vlsi = domain(token)
+        val layout = a["layout"]?.jsonPrimitive?.boolean
         val hash = Canonical.hash(listOf(name, Canonical.render(a)))
         val pub = if (name == "revision_restore") {
             repo.restore(project, a.string("base"), a.string("checkpoint"), key, mode, vlsi, beforePublish)
@@ -57,12 +59,20 @@ class Gateway(val repo: Repository, val runner: ProcessRunner, val options: Opti
                 "design_create" -> {
                     val spec = Intent(a.string("name"), Gate.valueOf(a.string("gate")), a.int("nWidth",3), a.int("pWidth",6),
                         a.int("length",2), a.opt("topology")?.let(Topology::valueOf) ?: Topology.STATIC)
-                    vlsi.create(project, base, spec)
+                    vlsi.create(project, base, spec, layout = layout == true)
                 }
                 "design_import" -> {
                     val bytes = repo.workspace.importBytes(a.string("file"), 4 * 1024 * 1024)
                     ensure(sha256(bytes) == a.string("sha256"), Code.INTEGRITY) { "Imported JELIB hash changed" }
-                    vlsi.importNative(project, base, Gate.valueOf(a.string("gate")), bytes)
+                    ensure(("gdsFile" in a) == ("gdsSha256" in a) && (layout != false || "gdsFile" !in a)) {
+                        "GDSII attachment requires a filename and SHA-256 with layout enabled"
+                    }
+                    val gds = a.opt("gdsFile")?.let { file ->
+                        repo.workspace.importBytes(file,4 * 1024 * 1024).also {
+                            ensure(sha256(it) == a.string("gdsSha256"),Code.INTEGRITY) { "Imported GDSII hash changed" }
+                        }
+                    }
+                    vlsi.importNative(project, base, Gate.valueOf(a.string("gate")), bytes,layout == true,gds)
                 }
                 "design_patch" -> {
                     val input = prior ?: fail(Code.CONFLICT, "Need a base revision")
@@ -85,8 +95,10 @@ class Gateway(val repo: Repository, val runner: ProcessRunner, val options: Opti
                         m.copy(width = e.int("width", width), length = e.int("length", a.int("length", m.length)),
                             gate = e.opt("gate") ?: m.gate, source = e.opt("source") ?: m.source, drain = e.opt("drain") ?: m.drain)
                     })
-                    ensure(patched != previous) { "Patch makes no change" }
-                    vlsi.create(project, base, spec, patched)
+                    val hadLayout = input.artifacts.any { it.name == "layout.jelib" }
+                    ensure(layout != false || !hadLayout, Code.POLICY) { "Cannot silently drop an attached layout" }
+                    ensure(patched != previous || (layout == true && !hadLayout)) { "Patch makes no change" }
+                    vlsi.create(project, base, spec, patched,layout ?: hadLayout)
                 }
                 else -> fail(Code.INVALID_INPUT, "Unknown mutation")
             }
@@ -136,6 +148,7 @@ class Gateway(val repo: Repository, val runner: ProcessRunner, val options: Opti
             put("nets", circuit.nets().size)
             put("devices", circuit.devices.size)
             put("instances", json(circuit.devices.drop(offset).take(limit)))
+            if (rev.artifacts.any { it.name == "layout.json" }) put("layout",json(repo.cas.decode<LayoutIR>(rev.artifact("layout.json").blob)))
             put("artifacts", json(rev.artifacts))
         }
     }
@@ -212,14 +225,15 @@ class Gateway(val repo: Repository, val runner: ProcessRunner, val options: Opti
         Tool("design_inspect", "Read ports and a bounded page of the reopened native circuit.", emptyList(),
             optionalRevision + mapOf("offset" to numberField(0,1000000), "limit" to numberField(1,100)), action = ::inspect),
         Tool("design_create", "Generate and verify one native CMOS cell. Supply base when replacing an existing head.",
-            listOf("name","gate","idempotencyKey"), change + parameters + mapOf("name" to designName, "gate" to enumField<Gate>()),
+            listOf("name","gate","idempotencyKey"), change + layoutField + parameters + mapOf("name" to designName, "gate" to enumField<Gate>()),
             true) { mutate("design_create", it) },
         Tool("design_patch", "Edit MOS dimensions in lambda, terminal nets or gate topology. Functional intent stays fixed.",
-            listOf("base","idempotencyKey"), change + parameters + mapOf("edits" to listField(deviceEdit,1,128)), true) {
+            listOf("base","idempotencyKey"), change + layoutField + parameters + mapOf("edits" to listField(deviceEdit,1,128)), true) {
             mutate("design_patch", it)
         },
         Tool("design_import", "Load a self-contained supported Electric JELIB file from imports, pinned by SHA-256.",
-            listOf("file","sha256","gate","idempotencyKey"), change + mapOf("file" to identifier, "sha256" to digest, "gate" to enumField<Gate>()),
+            listOf("file","sha256","gate","idempotencyKey"), change + layoutField + mapOf("file" to identifier, "sha256" to digest, "gate" to enumField<Gate>(),
+                "gdsFile" to identifier, "gdsSha256" to digest),
             true) { mutate("design_import", it) },
         Tool("design_export", "Copy a verified revision artifact to exports. Existing files are never replaced.",
             listOf("artifact","file"), optionalRevision + mapOf("file" to identifier, "artifact" to identifier), true) { a ->

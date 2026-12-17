@@ -47,7 +47,7 @@ data class Ppa(val delayPs: Double, val powerUw: Double, val gateAreaLambda2: Do
     companion object {
         fun from(ev: Evidence): Ppa? {
             if (!ev.accepted()) return null
-            ensure(ev.policy == VlsiPolicies.forDomain("vlsi", Mode.RESEARCH), Code.INTEGRITY) { "Incorrect optimizer policy" }
+            ensure(ev.policy == VlsiPolicies.applicable("vlsi", Mode.RESEARCH, "layout.jelib" in ev.inputs), Code.INTEGRITY) { "Incorrect optimizer policy" }
             fun measure(check: String, key: String, unit: String): Double {
                 val value = ev.checks.single { it.name == check }.measurements[key]
                 ensure(value?.unit == unit, Code.INTEGRITY) { "Missing or incompatible $check.$key" }
@@ -101,6 +101,11 @@ data class SearchReport(
 /** All state is reconstructible by iterating the same sequence against verified content-addressed samples. */
 class Search(private val base: Intent, private val plan: ExperimentIR) {
     private val tested = linkedMapOf<Intent, Trial>()
+    private val invalidGeometry = mutableSetOf<Intent>()
+    fun skipGeometry(intent: Intent) {
+        ensure(intent == next() && intent != base) { "Unexpected physical variant" }
+        invalidGeometry += intent
+    }
     private val fixed = if (plan.sweep.isEmpty()) initial() else plan.sweep.map { it.apply(base) }
     private var stagnant = 0
 
@@ -137,7 +142,7 @@ class Search(private val base: Intent, private val plan: ExperimentIR) {
     fun next(): Intent? {
         if (tested.isEmpty()) return base
         if (stop() != null) return null
-        fixed.firstOrNull { it !in tested }?.let { return it }
+        fixed.firstOrNull { it !in tested && it !in invalidGeometry }?.let { return it }
         if (plan.sweep.isNotEmpty()) return null
         val ranked = tested.values.sortedWith(compareBy<Trial> { it.excludedBy.size }.thenBy { it.score ?: Double.MAX_VALUE })
         for (t in ranked) {
@@ -149,10 +154,10 @@ class Search(private val base: Intent, private val plan: ExperimentIR) {
                 val p = kotlin.math.round(n.toDouble() * center.pWidth / center.nWidth).toInt()
                 if (n in 1..10000 && p in 1..10000) {
                     val point = center.copy(nWidth = n, pWidth = p)
-                    if (point !in tested) return point
+                    if (point !in tested && point !in invalidGeometry) return point
                 }
             }
-            neighbors(center).firstOrNull { it !in tested }?.let { return it }
+            neighbors(center).firstOrNull { it !in tested && it !in invalidGeometry }?.let { return it }
         }
         return null
     }

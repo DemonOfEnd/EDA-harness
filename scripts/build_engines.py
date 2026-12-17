@@ -145,7 +145,7 @@ def main():
                 f"--disk_cache={prefix}/disk-cache", f"--repository_cache={prefix}/repos",
                 f"--repo_env=HOME={private_home}", f"--repo_env=TMPDIR={temp}", f"--action_env=TMPDIR={temp}",
                 "--config=no-werror", *(["--repository_disable_download"] if args.offline else []))
-            install(road / "bazel-bin/openroad", "openroad")
+            install(road / "bazel-bin/openroad/openroad", "openroad")
             run(base, "openroad", "-version")
     print(f"Use --tool-dir {binaries}")
 

@@ -29,6 +29,8 @@ public final class Worker {
             var url = LIBRARY.toAbsolutePath().toUri().toURL();
             switch (args[0]) {
                 case "version" -> { /* The version file is also the completion marker. */ }
+                case "layout" -> new LayoutIO().create();
+                case "layout-check" -> new LayoutIO().check();
                 case "create" -> {
                     var lib = Library.newInst("design", url);
                     new SchematicIO().create(lib, Path.of("circuit.tsv"));

@@ -12,6 +12,7 @@ import kotlin.concurrent.write
 
 fun interface PolicySource {
     fun forDomain(domain: String, mode: Mode): Policy
+    fun forRevision(revision: Revision, mode: Mode): Policy = forDomain(revision.domain, mode)
 }
 
 fun interface Verifier {
@@ -208,7 +209,7 @@ class Repository(
                 val restored = revision(project, rev.restoredFrom)
                 ensure(restored.copy(parent = base, restoredFrom = rev.restoredFrom) == rev, Code.INTEGRITY) { "Modified restoration" }
             }
-            val policy = policies.forDomain(rev.domain, mode)
+            val policy = policies.forRevision(rev, mode)
             ensure(policy.mode == mode, Code.POLICY) { "Policy mode mismatch" }
             val ev = verifier.verify(rev, policy)
             val sealed = seal(rev, policy, ev)
@@ -259,7 +260,7 @@ class Repository(
             ensure(revision(rev.project, rev.hash()) == rev, Code.POLICY) { "SIGN_OFF requires a published revision" }
         }
         rev.artifacts.forEach { cas.verify(it.blob) }
-        val policy = policies.forDomain(rev.domain, mode)
+        val policy = policies.forRevision(rev, mode)
         ensure(policy.mode == mode, Code.POLICY) { "Policy mode mismatch" }
         val ev = verifier.verify(rev, policy)
         val sealed = seal(rev, policy, ev)

@@ -50,13 +50,16 @@ final class SchematicIO {
         return n;
     }
 
-    Cell create(Library lib, Path input) throws IOException {
+    record Net(String name, List<Mos> devices, Map<String, PortCharacteristic> ports) {}
+
+    static Net parse(Path input) throws IOException {
+        var devices = new ArrayList<Mos>();
+        var ports = new TreeMap<String, PortCharacteristic>();
         List<String> lines = Files.readAllLines(input);
         if (lines.size() < 3 || lines.size() > 4096) throw new IllegalArgumentException("Invalid circuit size");
         String[] header = lines.get(0).split("\t", -1);
         if (header.length != 2 || !header[0].equals("cell")) throw new IllegalArgumentException("Missing cell");
-        cell = requireNonNull(Cell.makeInstance(prefs, lib, id(header[1]) + "{sch}"));
-        cell.setTechnology(tech);
+        String name = id(header[1]);
         for (String line : lines.subList(1, lines.size())) {
             String[] t = line.split("\t", -1);
             if (t[0].equals("port") && t.length == 3) {
@@ -69,6 +72,15 @@ final class SchematicIO {
         }
         if (devices.isEmpty() || ports.isEmpty()) throw new IllegalArgumentException("Empty design");
         devices.sort(Comparator.comparing(Mos::id));
+        return new Net(name, List.copyOf(devices), Collections.unmodifiableMap(ports));
+    }
+
+    Cell create(Library lib, Path input) throws IOException {
+        var net = parse(input);
+        ports.putAll(net.ports);
+        devices.addAll(net.devices);
+        cell = requireNonNull(Cell.makeInstance(prefs, lib, net.name + "{sch}"));
+        cell.setTechnology(tech);
         if (isInverter()) inverter();
         else matrix();
         cell.lowLevelSetCreationDate(new Date(0));

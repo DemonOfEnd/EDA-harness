@@ -1,6 +1,7 @@
 package eh.vlsi
 
 import eh.electric.Worker
+import eh.electric.GdsGuard
 import eh.electric.JelibGuard
 import eh.execution.*
 import eh.kernel.*
@@ -25,22 +26,33 @@ class Electric(
 
     override fun capabilities(): Capabilities {
         val valid = pinned()
-        return Capabilities("electric", version, valid, setOf("vlsi"), setOf("circuit", "schematic"),
-            setOf("create", "read"), setOf("jelib"), setOf("jelib", "spice"), setOf("schematic-drc"),
+        return Capabilities("electric", version, valid, setOf("vlsi"), setOf("circuit", "schematic", "layout"),
+            setOf("create", "read", "layout", "layout-check"), setOf("jelib","gdsii-rectangles"), setOf("jelib", "spice", "gdsii"),
+            setOf("schematic-drc","layout-drc","ncc","gds-roundtrip"),
             resources, setOf("JVM17"), Isolation.DEDICATED_JVM, if (valid) null else "Missing or unpinned Electric JAR")
     }
 
     override fun execute(operation: String, arguments: JsonObject, artifacts: ArtifactPort): JsonObject {
-        ensure(operation in setOf("create", "read") && arguments.isEmpty()) { "Invalid Electric operation" }
+        ensure(operation in setOf("create", "read", "layout", "layout-check") && arguments.isEmpty()) { "Invalid Electric operation" }
         ensure(pinned(), Code.UNSUPPORTED) { "Electric JAR missing or hash mismatch" }
         return workspace.transient { dir ->
             artifacts.checkCancelled()
-            val name = if (operation == "create") "circuit.tsv" else "design.jelib"
-            val input = artifacts.read(name, 4 * 1024 * 1024)
-            val path = Files.write(dir.resolve(name), input, StandardOpenOption.CREATE_NEW)
-            if (operation == "read") {
-                try { JelibGuard.validate(path) }
-                catch (e: java.io.IOException) { fail(Code.INVALID_INPUT, "Unsupported JELIB. ${e.message?.take(160)}") }
+            val inputs = when (operation) {
+                "create" -> listOf("circuit.tsv")
+                "read" -> listOf("design.jelib")
+                "layout" -> listOf("extracted.tsv")
+                else -> listOf("design.jelib","layout.jelib","layout.gds")
+            }
+            for (name in inputs) {
+                val input = artifacts.read(name, 4 * 1024 * 1024)
+                val path = Files.write(dir.resolve(name), input, StandardOpenOption.CREATE_NEW)
+                try {
+                    when (name) {
+                        "design.jelib" -> JelibGuard.validate(path)
+                        "layout.jelib" -> JelibGuard.layout(path)
+                        "layout.gds" -> GdsGuard.parse(input)
+                    }
+                } catch (e: java.io.IOException) { fail(Code.INVALID_INPUT, "Unsupported $name. ${e.message?.take(160)}") }
             }
             val cp = listOf(workerPath, jar.toAbsolutePath()).joinToString(java.io.File.pathSeparator)
             val result = runner.run(runner.tools.java, listOf(
@@ -58,7 +70,18 @@ class Electric(
                 artifacts.write(filename, Files.readAllBytes(file), type, ir)
             }
             if (operation == "create") output("design.jelib", "application/vnd.electric.jelib", "schematic")
-            else {
+            else if (operation == "layout") {
+                output("layout.jelib", "application/vnd.electric.jelib", "layout")
+                output("layout.gds", "application/vnd.gdsii", "layout")
+            } else if (operation == "layout-check") {
+                val logLines = result.log.lines()
+                ensure(logLines.count { it == "Library Read found 0 errors, 0 warnings!" } == 2 &&
+                    logLines.count { it == "GDS Output found 0 errors, 0 warnings!" } == 2 &&
+                    logLines.any { "Checking cell " in it } && logLines.none { "WARNING: GDS Export" in it },
+                    Code.ENGINE_ERROR) { "Incomplete layout verification" }
+                for (report in listOf("layout-drc.tsv","ncc.tsv","gds.tsv")) output(report,"text/tab-separated-values","evidence")
+                for (file in listOf("native.gds","roundtrip.gds")) output(file,"application/vnd.gdsii","layout")
+            } else {
                 ensure("Library Read found 0 errors, 0 warnings!" in result.log, Code.ENGINE_ERROR) { "Electric reported import problems" }
                 output("extracted.tsv", "text/tab-separated-values", "circuit")
                 output("stats.tsv", "text/tab-separated-values", "evidence")
