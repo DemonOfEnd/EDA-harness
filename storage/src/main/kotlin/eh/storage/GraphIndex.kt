@@ -16,30 +16,77 @@ data class GraphDelta(val verticesAdded: Int, val verticesClosed: Int, val edges
 enum class Direction { IN, OUT, BOTH }
 
 /** Ordered node and edge records permit streaming a large graph into a temporary SQLite index. */
-fun Cas.graph(vertices: Sequence<Vertex>, edges: Sequence<Edge>): Artifact {
-    val blob = stream { out ->
-        out.bufferedWriter().use { writer ->
-            vertices.forEach { writer.write("V" + Canonical.text(it) + "\n") }
-            edges.forEach { writer.write("E" + Canonical.text(it) + "\n") }
-        }
+private fun encode(out: java.io.OutputStream, vertices: Sequence<Vertex>, edges: Sequence<Edge>) {
+    out.bufferedWriter().use { writer ->
+        vertices.forEach { writer.write("V" + Canonical.text(it) + "\n") }
+        edges.forEach { writer.write("E" + Canonical.text(it) + "\n") }
     }
-    return Artifact("graph.ehg", blob, "application/vnd.eh.graph", "graph")
 }
 
-fun Cas.graph(graph: Graph): Artifact = graph(graph.vertices.sortedBy { it.id }.asSequence(),
-    graph.edges.sortedWith(compareBy(Edge::source, Edge::relation, Edge::target)).asSequence())
+fun Cas.graph(vertices: Sequence<Vertex>, edges: Sequence<Edge>): Artifact = Artifact(
+    "graph.ehg",stream { encode(it,vertices,edges) },"application/vnd.eh.graph","graph")
+
+private fun Graph.verticesInOrder() = vertices.sortedBy { it.id }.asSequence()
+private fun Graph.edgesInOrder() = edges.sortedWith(compareBy(Edge::source,Edge::relation,Edge::target)).asSequence()
+
+fun Cas.graph(graph: Graph): Artifact = graph(graph.verticesInOrder(),graph.edgesInOrder())
+
+fun Graph.snapshotHash(): String {
+    val digest = java.security.MessageDigest.getInstance("SHA-256")
+    encode(java.security.DigestOutputStream(java.io.OutputStream.nullOutputStream(),digest),verticesInOrder(),edgesInOrder())
+    return digest.digest().hex()
+}
 
 class GraphIndex(private val db: Database, private val cas: Cas) {
+    fun applyEdit(c: Connection, project: String, seq: Long, prior: Blob, file: Artifact): GraphDelta {
+        ensure(db.writing(c),Code.INTEGRITY) { "Graph edit must be part of a write transaction" }
+        ensure(file.mediaType == PATCH_MEDIA, Code.INTEGRITY) { "Expected a graph delta" }
+        val edit = cas.decode<GraphEdit>(file.blob)
+        ensure(edit.base == prior,Code.INTEGRITY) { "Graph delta targets another parent" }
+        return edit.applyTo(c,project,seq)
+    }
+
+    internal fun index(c: Connection, project: String, seq: Long, prior: Blob?, rev: Revision): Blob {
+        val file = rev.artifact("graph.ehg")
+        if (file.blob == prior && file.mediaType != PATCH_MEDIA) return file.blob
+        if (file.mediaType == PATCH_MEDIA) {
+            if (rev.restoredFrom == null) {
+                applyEdit(c,project,seq,prior ?: fail(Code.INTEGRITY,"Missing graph base"),file)
+            } else {
+                val target = c.value("SELECT seq FROM revisions WHERE project=? AND hash=?",project,rev.restoredFrom)?.toLong()
+                    ?: fail(Code.INTEGRITY,"No historical graph to restore")
+                ensure(target < seq,Code.INTEGRITY) { "Graph restore must reference an ancestor" }
+                cas.verify(file.blob)
+                prepare(c)
+                c.change("""INSERT INTO next_v SELECT id,kind,label,attributes FROM vertices
+                    WHERE project=? AND start<=? AND (stop IS NULL OR stop>?)""",project,target,target)
+                c.change("""INSERT INTO next_e SELECT src,rel,dst FROM edges
+                    WHERE project=? AND start<=? AND (stop IS NULL OR stop>?)""",project,target,target)
+                merge(c,project,seq)
+            }
+        } else apply(c,project,seq,file.blob)
+        return file.blob
+    }
+
     /** Replace a snapshot using temporal rows. Unchanged objects retain their original start revision. */
     fun apply(c: Connection, project: String, seq: Long, snapshot: Blob): GraphDelta {
         key(project)
         ensure(seq > 0) { "Invalid snapshot number" }
+        prepare(c)
+        stage(c,snapshot)
+        return merge(c,project,seq)
+    }
+
+    private fun prepare(c: Connection) {
         c.createStatement().use { s ->
             s.execute("CREATE TEMP TABLE IF NOT EXISTS next_v(id TEXT PRIMARY KEY,kind TEXT,label TEXT,attributes TEXT) WITHOUT ROWID")
             s.execute("CREATE TEMP TABLE IF NOT EXISTS next_e(src TEXT,rel TEXT,dst TEXT,PRIMARY KEY(src,rel,dst)) WITHOUT ROWID")
             s.execute("DELETE FROM next_e")
             s.execute("DELETE FROM next_v")
         }
+    }
+
+    private fun stage(c: Connection, snapshot: Blob) {
         try {
             c.prepareStatement("INSERT INTO next_v VALUES(?,?,?,?)").use { v ->
                 c.prepareStatement("INSERT INTO next_e VALUES(?,?,?)").use { e ->
@@ -66,6 +113,9 @@ class GraphIndex(private val db: Database, private val cas: Cas) {
         } catch (_: java.sql.SQLException) {
             fail(Code.INTEGRITY, "Graph staging failed, check identifiers and uniqueness")
         }
+    }
+
+    private fun merge(c: Connection, project: String, seq: Long): GraphDelta {
         ensure(c.value("SELECT id FROM next_v LIMIT 1") != null &&
             c.value("SELECT 1 FROM next_e WHERE src NOT IN (SELECT id FROM next_v) OR dst NOT IN (SELECT id FROM next_v) LIMIT 1") == null,
             Code.INTEGRITY) { "Empty graph or missing endpoint" }
@@ -102,12 +152,17 @@ class GraphIndex(private val db: Database, private val cas: Cas) {
     }
 
     fun changes(project: String, from: Long, to: Long, limit: Int): List<String> = db.read { c ->
-        ensure(from <= to && limit in 1..1001) { "Invalid graph interval" }
-        c.query("""SELECT id FROM vertices WHERE project=? AND ((start>? AND start<=?) OR (stop>? AND stop<=?))
-            UNION SELECT src FROM edges WHERE project=? AND ((start>? AND start<=?) OR (stop>? AND stop<=?))
-            UNION SELECT dst FROM edges WHERE project=? AND ((start>? AND start<=?) OR (stop>? AND stop<=?))
-            ORDER BY 1 LIMIT ?""", project, from, to, from, to, project, from, to, from, to,
-            project, from, to, from, to, limit) { it.getString(1) }
+        key(project)
+        ensure(from in 0..to && limit in 1..1001) { "Invalid graph interval" }
+        if (from == 0L) return@read c.query(
+            "SELECT DISTINCT id FROM vertices WHERE project=? AND start<=? ORDER BY id LIMIT ?",project,to,limit
+        ) { it.getString(1) }
+        val select = listOf("id FROM vertices","src FROM edges","dst FROM edges").flatMap { field ->
+            listOf("SELECT $field WHERE project=? AND start>1 AND start>? AND start<=?",
+                "SELECT $field WHERE project=? AND stop IS NOT NULL AND stop>? AND stop<=?")
+        }
+        val args = select.flatMap { listOf<Any>(project,from,to) } + limit
+        c.query(select.joinToString(" UNION ") + " ORDER BY 1 LIMIT ?",*args.toTypedArray()) { it.getString(1) }
     }
 
     private fun neighbors(c: Connection, project: String, seq: Long, id: String, incoming: Boolean, relation: String?, limit: Int): List<Edge> {

@@ -98,7 +98,7 @@ class Gateway(val repo: Repository, val runner: ProcessRunner, val options: Opti
                     val hadLayout = input.artifacts.any { it.name == "layout.jelib" }
                     ensure(layout != false || !hadLayout, Code.POLICY) { "Cannot silently drop an attached layout" }
                     ensure(patched != previous || (layout == true && !hadLayout)) { "Patch makes no change" }
-                    vlsi.create(project, base, spec, patched,layout ?: hadLayout)
+                    vlsi.create(project, base, spec, patched,layout ?: hadLayout,incrementalFrom = input)
                 }
                 else -> fail(Code.INVALID_INPUT, "Unknown mutation")
             }

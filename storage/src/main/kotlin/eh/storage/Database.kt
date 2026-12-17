@@ -39,6 +39,9 @@ fun Connection.audit(project: String, action: String, subject: String) {
 internal fun auditHash(previous: String, time: Long, project: String, action: String, subject: String) =
     Canonical.hash(listOf(previous, time.toString(), project, action, subject))
 
+// Storage migrations are independent of the immutable wire and CAS schemas.
+private const val DATABASE_VERSION = 2
+
 class Database(private val workspace: Workspace) : Closeable {
     private val lock = ReentrantLock(true)
     private val writer: Connection
@@ -57,12 +60,22 @@ class Database(private val workspace: Workspace) : Closeable {
             }
             write { c ->
                 val version = c.value("PRAGMA user_version")!!.toInt()
-                ensure(version in 0..SCHEMA, Code.UNSUPPORTED) { "Incompatible SQLite schema" }
+                ensure(version in 0..DATABASE_VERSION, Code.UNSUPPORTED) { "Incompatible SQLite schema" }
                 if (version == 0) {
                     val sql = checkNotNull(javaClass.getResourceAsStream("/schema.sql")).bufferedReader().use { it.readText() }
                     c.createStatement().use { s ->
                         sql.split("\n-- statement\n").forEach { s.execute(it.trim()) }
-                        s.execute("PRAGMA user_version=$SCHEMA")
+                        s.execute("PRAGMA user_version=1")
+                    }
+                }
+                if (version < 2) {
+                    c.createStatement().use { s ->
+                        // Excluding the initial snapshot keeps this index proportional to edits.
+                        s.execute("CREATE INDEX vertices_added ON vertices(project,start,id) WHERE start>1")
+                        s.execute("CREATE INDEX vertices_removed ON vertices(project,stop,id) WHERE stop IS NOT NULL")
+                        s.execute("CREATE INDEX edges_added ON edges(project,start,src,dst) WHERE start>1")
+                        s.execute("CREATE INDEX edges_removed ON edges(project,stop,src,dst) WHERE stop IS NOT NULL")
+                        s.execute("PRAGMA user_version=2")
                     }
                 }
             }
@@ -90,6 +103,8 @@ class Database(private val workspace: Workspace) : Closeable {
         c.autoCommit = false
         try { block(c) } finally { c.rollback() }
     }
+
+    internal fun writing(connection: Connection) = lock.isHeldByCurrentThread && connection === writer
 
     fun <T> write(block: (Connection) -> T): T = lock.withLock {
         ensure(lock.holdCount == 1, Code.INTERNAL) { "Nested metadata transaction" }

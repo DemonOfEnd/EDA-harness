@@ -52,6 +52,95 @@ object CrashChild {
 class RepositoryTest {
     @TempDir lateinit var root: Path
 
+    @Test fun migrationPreservesV1History() {
+        val head = Repository(root,quota,policies).use { r ->
+            r.open("demo")
+            val first = r.publish("first","one")
+            val next = r.publish("second","two",first.revision)
+            r.db.write { c ->
+                listOf("vertices_added","vertices_removed","edges_added","edges_removed").forEach { index ->
+                    c.change("DROP INDEX $index")
+                }
+                c.change("PRAGMA user_version=1")
+            }
+            next
+        }
+        Repository(root,quota,policies).use { r ->
+            assertEquals(head,r.publication("demo"))
+            assertEquals("2",r.db.read { it.value("PRAGMA user_version") })
+            assertEquals(listOf("branch","leaf","root"),r.graph.changes("demo",0,2,10))
+            assertEquals(listOf("leaf"),r.graph.changes("demo",1,2,10))
+            assertEquals(emptyList<String>(),r.graph.changes("demo",2,2,10))
+            assertEquals(2L,r.integrity().revisions)
+        }
+    }
+
+    @Test fun sparseUpdatesRollbackReplayAndRestore() {
+        Repository(root,quota,policies).use { r ->
+            r.open("demo")
+            val first = r.publish("first","one")
+            fun patch(base: Publication, token: String, edit: GraphEdit): Publication =
+                r.mutate("demo",base.revision,token,Canonical.hash(edit),Mode.STANDARD,r.verifier()) {
+                    val body = r.fixture("demo",base.revision,token)
+                    body.copy(artifacts = listOf(r.cas.graphEdit(edit)) + body.artifacts.drop(1))
+                }
+            val blob = r.revision("demo").artifact("graph.ehg").blob
+            val change = GraphEdit(blob,listOf(Vertex("leaf","parameter","two")), emptyList(),emptyList(),emptyList())
+            val second = patch(first,"two",change)
+            r.checkpoint("demo","edited",second.revision)
+            val delta = r.revision("demo").artifact("graph.ehg").blob
+            val wrongBase = assertThrows(HarnessFailure::class.java) { patch(second,"badbase",change) }
+            assertEquals(Code.INTEGRITY,wrongBase.code)
+            val bad = change.copy(base=delta,connect=listOf(Edge("leaf","uses","absent")))
+            assertThrows(HarnessFailure::class.java) { patch(second,"dangling",bad) }
+            assertEquals(second.revision,r.head("demo").revision)
+            val orphan = change.copy(base=delta,put=emptyList(),remove=listOf("branch"))
+            assertThrows(HarnessFailure::class.java) { patch(second,"orphan",orphan) }
+            val third = r.publish("third","three",second.revision)
+            r.restore("demo",third.revision,"edited","restore",Mode.STANDARD,r.verifier())
+            fun labels() = (1L..4L).map { seq -> r.graph.list("demo",seq,"parameter").single().label }
+            val expected = listOf("one","two","three","two")
+            assertEquals(expected,labels())
+            assertEquals(4L,r.rebuild("demo"))
+            assertEquals(expected,labels())
+            assertEquals(4L,r.integrity().revisions)
+        }
+    }
+
+    @Test fun differentialTraversalAndDelta() {
+        val rng = kotlin.random.Random(2026)
+        Repository(root,quota,policies).use { r ->
+            r.open("demo")
+            val nodes = List(48) { Vertex("n$it","test","node$it") }
+            var old = Graph(nodes,emptyList())
+            var ref = r.cas.graph(old).blob
+            assertEquals(old.snapshotHash(),ref.hash)
+            r.db.write { r.graph.apply(it,"demo",1,ref) }
+            for (seq in 2L..31L) {
+                val edges = List(90) { Edge("n${rng.nextInt(nodes.size)}","flow","n${rng.nextInt(nodes.size)}") }.distinct()
+                val graph = Graph(nodes,edges)
+                val file = r.cas.graphEdit(GraphEdit.between(ref,old,graph)!!)
+                r.db.write { r.graph.applyEdit(it,"demo",seq,ref,file) }
+                for (dir in listOf(Direction.IN,Direction.OUT)) {
+                    val start = nodes.random(rng).id
+                    val reachable = mutableSetOf(start)
+                    do {
+                        val before = reachable.size
+                        for (edge in edges) {
+                            if (dir == Direction.OUT && edge.source in reachable) reachable += edge.target
+                            if (dir == Direction.IN && edge.target in reachable) reachable += edge.source
+                        }
+                    } while (before != reachable.size)
+                    val walk = r.graph.traverse("demo",seq,start,direction=dir,relation="flow",maxDepth=64,limit=128)
+                    assertFalse(walk.truncated)
+                    assertEquals(reachable,walk.vertices.map { it.id }.toSet())
+                }
+                old = graph
+                ref = file.blob
+            }
+        }
+    }
+
     @Test fun historyRecoveryAndGraph() {
         lateinit var first: Publication
         lateinit var second: Publication

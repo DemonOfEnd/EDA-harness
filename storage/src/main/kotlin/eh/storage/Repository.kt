@@ -224,8 +224,7 @@ class Repository(
                 }
                 val seq = current.sequence + 1
                 val result = Publication(sealed.revision.hash, sealed.proof.hash, sealed.manifest.hash, seq)
-                val graphBlob = rev.artifact("graph.ehg").blob
-                if (previous?.artifact("graph.ehg")?.blob != graphBlob) graph.apply(c, project, seq, graphBlob)
+                graph.index(c,project,seq,previous?.artifact("graph.ehg")?.blob,rev)
                 beforePublish()
                 c.change("INSERT INTO revisions(project,hash,seq,parent,manifest,proof,created) VALUES(?,?,?,?,?,?,?)",
                     project, result.revision, seq, base, result.manifest, result.proof, System.currentTimeMillis())
@@ -301,9 +300,7 @@ class Repository(
             for (seq in 1..h.sequence) {
                 val hash = c.value("SELECT hash FROM revisions WHERE project=? AND seq=?", project, seq)
                     ?: fail(Code.INTEGRITY, "Revision chain gap")
-                val data = load(c, project, hash).artifact("graph.ehg").blob
-                if (last != data) graph.apply(c, project, seq, data)
-                last = data
+                last = graph.index(c,project,seq,last,load(c,project,hash))
             }
             c.audit(project, "graph-rebuild", h.sequence.toString())
             h.sequence

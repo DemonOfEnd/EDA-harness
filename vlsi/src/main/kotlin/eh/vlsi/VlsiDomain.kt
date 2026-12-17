@@ -56,14 +56,14 @@ class VlsiDomain(
     }
 
     fun create(project: String, base: String?, intent: Intent, requested: Circuit = intent.build(),
-               layout: Boolean = false): Revision {
+               layout: Boolean = false, incrementalFrom: Revision? = null): Revision {
         token.check()
         ensure(requested.name == intent.name && requested.ports == intent.gate.interfacePorts()) { "Incorrect interface" }
         val input = Artifact("circuit.tsv", cas.put(requested.tsv()), "text/tab-separated-values", "circuit", true)
         val port = FilesPort(cas, token, listOf(input))
         electric.execute("create", buildJsonObject {}, port)
         val native = port.file("design.jelib")
-        return compose(project, base, intent, input, native, read(native), false, layout, null)
+        return compose(project, base, intent, input, native, read(native), false, layout, null, incrementalFrom)
     }
 
     fun importNative(project: String, base: String?, gate: Gate, bytes: ByteArray, layout: Boolean = false, gds: ByteArray? = null): Revision {
@@ -74,11 +74,11 @@ class VlsiDomain(
         val p = actual.devices.firstOrNull { it.type == Polarity.P } ?: fail(Code.INVALID_INPUT, "Missing pMOS")
         val spec = Intent(actual.name, gate, n.width, p.width, n.length)
         val projection = Artifact("circuit.tsv", cas.put(actual.tsv()), "text/tab-separated-values", "circuit")
-        return compose(project, base, spec, projection, native, extracted, true, layout || gds != null, gds)
+        return compose(project, base, spec, projection, native, extracted, true, layout || gds != null, gds, null)
     }
 
     private fun compose(project: String, base: String?, spec: Intent, source: Artifact, native: Artifact,
-                        read: FilesPort, imported: Boolean, layout: Boolean, gds: ByteArray?): Revision {
+                        read: FilesPort, imported: Boolean, layout: Boolean, gds: ByteArray?, incrementalFrom: Revision?): Revision {
         val actual = Circuit.parse(read.text("extracted.tsv"))
         val gate = spec.gate
         val table = Conduction.evaluate(actual, gate)
@@ -107,8 +107,18 @@ class VlsiDomain(
         transforms += projection(listOf("extracted.tsv", "constraints.json"), "logic.json", "conduction", "timing and analog behavior")
         transforms += projection(listOf("extracted.tsv"), "switches.v", "switch-model", "dimensions and parasitics")
         if (layout) physical.build(actual,files,transforms,gds)
-        val graph = cas.graph(CircuitGraph.build(actual, spec, techRef, files))
-        transforms += projection(files.map { it.name }.sorted(), graph.name, "semantic-index", "artifact byte content")
+        val nextGraph = CircuitGraph.build(actual,spec,techRef,files)
+        val change = incrementalFrom?.let { prior ->
+            ensure(prior.project == project && prior.hash() == base && prior.domain == "vlsi",Code.CONFLICT) { "Graph parent changed" }
+            val old = CircuitGraph.build(circuit(prior),intent(prior),prior.technology,prior.artifacts.filterNot { it.name == "graph.ehg" })
+            val priorGraph = prior.artifact("graph.ehg")
+            // Full snapshots from older schema versions must be refreshed before using a sparse difference.
+            if (priorGraph.mediaType != PATCH_MEDIA && old.snapshotHash() != priorGraph.blob.hash) null
+            else GraphEdit.between(priorGraph.blob,old,nextGraph)
+        }
+        val graph = if (change == null) cas.graph(nextGraph) else cas.graphEdit(change)
+        transforms += projection(files.map { it.name }.sorted(), graph.name,
+            if (change == null) "semantic-index" else "semantic-index-delta","artifact byte content")
         files += graph
         return Revision(project, base, "vlsi", techRef, files.sortedBy { it.name }, transforms)
     }
