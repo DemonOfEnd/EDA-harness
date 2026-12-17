@@ -104,13 +104,16 @@ class VlsiDomain(
         ensure((hierarchy != null) == spec.hierarchical && (hierarchy == null || hierarchy.flatten() == actual),
             Code.INTEGRITY) { "Hierarchy and independent expansion disagree" }
         val strategy = if (actual == spec.build()) spec.topology.name else "EXPLICIT"
+        val rtl = RtlIR.from(gate)
         val files = mutableListOf(
             source, native, read.file("extracted.tsv"), read.file("design.spi"), techFile,
             data("intent.json", spec, "intent", true),
             data("architecture.json", ArchitectureIR(spec.name, gate, gate.interfacePorts(), strategy, gate.truth()), "architecture"),
             data("constraints.json", ConstraintsIR(gate.outputs, gate.truth()), "constraint"),
             data("logic.json", table, "logic"),
-            Artifact("switches.v", cas.put(Verilog.switches(actual, gate)), "text/x-verilog", "rtl")
+            data("rtl.json",rtl,"rtl"),
+            Artifact("reference.v",cas.put(rtl.verilog()),"text/x-verilog","rtl"),
+            Artifact("switches.v", cas.put(Verilog.switches(actual, gate)), "text/x-verilog", "switch-model")
         )
         fun projection(input: List<String>, output: String, operation: String, loss: String) = Transformation(
             input, output, operation, "1", Fidelity.PROJECTION, listOf("scalar CMOS", "validated identifiers"), listOf(loss))
@@ -130,6 +133,9 @@ class VlsiDomain(
         transforms += projection(listOf(native.name, techFile.name), "design.spi", "electric-spice", "visual data and symbol geometry")
         transforms += projection(listOf("intent.json", "extracted.tsv"), "architecture.json", "architecture", "individual devices")
         transforms += projection(listOf("intent.json"), "constraints.json", "requirements", "sizing and topology")
+        transforms += projection(listOf("architecture.json","constraints.json"), "rtl.json","case-lowering",
+            "cell topology, supply rails and sizing")
+        transforms += projection(listOf("rtl.json"),"reference.v","emit-verilog","scalar names mapped to ordered i and o buses")
         transforms += projection(listOf("extracted.tsv", "constraints.json"), "logic.json", "conduction", "timing and analog behavior")
         transforms += projection(listOf("extracted.tsv"), "switches.v", "switch-model", "dimensions and parasitics")
         if (layout) physical.build(actual,files,transforms,gds)
@@ -180,14 +186,27 @@ class VlsiDomain(
                 else "Reopened hierarchy, source plan or flattened connectivity differs",
                 reopenedStructure ?: extracted.file("stats.tsv"),engine="electric",version="9.08")
         }
-        val structure = (spec.hierarchical == (reopenedStructure != null)) &&
+        val rtl = RtlIR.from(gate)
+        val behavioral = candidate.artifacts.filter { it.name == "rtl.json" || it.name == "reference.v" }
+        // Earlier immutable cells had only a switch model. New cells must preserve both RTL artifacts.
+        val rtlValid = if (behavioral.isEmpty()) candidate.artifact("switches.v").representation == "rtl"
+            else behavioral.size == 2 && candidate.artifact("rtl.json").blob.hash == Canonical.hash(rtl) &&
+                candidate.artifact("reference.v").blob.hash == sha256(rtl.verilog())
+        val strategy = if (actual == spec.build()) spec.topology.name else "EXPLICIT"
+        val expectedArchitecture = ArchitectureIR(spec.name,gate,gate.interfacePorts(),strategy,gate.truth())
+        val tech = TechnologyIR()
+        val structure = rtlValid && candidate.artifact("architecture.json").blob.hash == Canonical.hash(expectedArchitecture) &&
+            candidate.artifact("constraints.json").blob.hash == Canonical.hash(ConstraintsIR(gate.outputs,gate.truth())) &&
+            candidate.technology == Technology(tech.name,tech.version,Canonical.hash(tech)) &&
+            candidate.artifact("technology.json").blob.hash == candidate.technology.manifest &&
+            (spec.hierarchical == (reopenedStructure != null)) &&
             (spec.hierarchical == ("hierarchy" in policy.required)) && stats.size == 6 && stats[0] == "stats" && stats[1].toIntOrNull() == actual.nets().size &&
             stats[4].toIntOrNull() == actual.ports.size && stats[5].toIntOrNull() == actual.devices.size &&
             actual.name == spec.name && actual.ports == gate.interfacePorts() &&
             candidate.artifact("switches.v").blob.hash == sha256(Verilog.switches(actual, gate)) &&
             candidate.artifact("logic.json").blob.hash == Canonical.hash(table)
         local("structure", structure, if (structure) "${actual.devices.size} MOS, ${actual.nets().size} nets, ${actual.ports.size} exports"
-            else "Inconsistent device, port, net or representation counts", extracted.file("stats.tsv"))
+            else "Inconsistent device, port, net, technology or representation", extracted.file("stats.tsv"),behavioral)
         val matches = actual == reference && extracted.file("extracted.tsv").blob == candidate.artifact("extracted.tsv").blob &&
             extracted.file("design.spi").blob == candidate.artifact("design.spi").blob
         local("reopen", matches, if (matches) "Independent JVM recovered identical MOS terminals, dimensions and SPICE"

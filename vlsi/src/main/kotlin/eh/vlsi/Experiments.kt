@@ -15,7 +15,7 @@ class Experiments(
     private fun environment(token: Cancellation): Map<String, String> = repo.workspace.transient { dir ->
         val values = sortedMapOf("electric" to ELECTRIC_SHA, "policy" to policy.hash(),
             "technology" to Canonical.hash(TechnologyIR()), "corners" to Canonical.hash(LevelOne.corners),
-            "measurement" to "gray-50ps-pvt-1", "java" to System.getProperty("java.runtime.version"))
+            "measurement" to "gray-50ps-pvt-1", "rtlModel" to "msb-first-case-v1", "java" to System.getProperty("java.runtime.version"))
         for ((name, arg) in mapOf("iverilog" to "-V", "vvp" to "-V", "yosys" to "-V", "ngspice" to "-v")) {
             val exe = runner.tools.find(name) ?: fail(Code.UNSUPPORTED, "Required optimizer tool $name is missing")
             values["$name.digest"] = Files.newInputStream(exe).use { sha256(it) }

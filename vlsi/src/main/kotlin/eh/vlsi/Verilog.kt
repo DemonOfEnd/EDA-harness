@@ -67,14 +67,7 @@ object Verilog {
         appendLine("endmodule")
     }
 
-    fun golden(gate: Gate): String = buildString {
-        appendLine("module expected(input [${gate.inputs.lastIndex}:0] i, output reg [${gate.outputs.lastIndex}:0] o);")
-        appendLine("  always @* case(i)")
-        gate.truth().forEachIndexed { i, row -> appendLine("    ${gate.inputs.size}'d$i: o = ${row.length}'b$row;") }
-        appendLine("    default: o = 0;")
-        appendLine("  endcase")
-        appendLine("endmodule")
-    }
+    fun golden(gate: Gate): String = RtlIR.from(gate).verilog()
 
     fun miter(gate: Gate, assertions: Boolean = false): String = buildString {
         appendLine("module miter(input [${gate.inputs.lastIndex}:0] i, output mismatch);")

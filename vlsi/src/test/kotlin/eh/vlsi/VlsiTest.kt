@@ -56,6 +56,13 @@ class VlsiTest {
                 }
             })
             assertEquals(spec.build(), vlsi.circuit(candidate))
+            val rtl = repo.cas.decode<RtlIR>(candidate.artifact("rtl.json").blob)
+            assertEquals(RtlIR.from(gate),rtl)
+            val reference = candidate.artifact("reference.v").blob
+            assertEquals(rtl.verilog(),repo.cas.text(reference))
+            val proof = evidence.checks.single { it.name == "equivalence" }
+            assertEquals(reference,proof.artifacts.single { it.name == "reference.v" }.blob)
+            assertTrue(repo.cas.text(proof.artifacts.single { it.name == "proof.v" }.blob).contains(rtl.verilog()))
             val pub = repo.mutate("demo", previous, "make$gate", Canonical.hash(spec), Mode.STANDARD,
                 Verifier { _, _ -> evidence }) { candidate }
             assertTrue(repo.evidence("demo", pub.proof).accepted())

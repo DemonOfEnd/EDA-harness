@@ -31,7 +31,7 @@ class Digital(private val repo: Repository, private val runner: ProcessRunner, p
         val runtimeVersion = runner.version("vvp", listOf("-V"), token, dir)
         val design = Verilog.switches(circuit, gate)
         val stimulus = Verilog.stimulus(gate)
-        val files = mutableListOf(file("switches.v", design, "rtl"), file("tb.v", stimulus, "experiment"))
+        val files = mutableListOf(file("switches.v", design, "switch-model"), file("tb.v", stimulus, "experiment"))
         Files.writeString(dir.resolve("switches.v"), design)
         Files.writeString(dir.resolve("tb.v"), stimulus)
         val cc = runner.run(compiler, listOf("-g2012", "-s", "tb", "-o", "sim", "switches.v", "tb.v"), dir, job, token)
@@ -79,7 +79,8 @@ class Digital(private val repo: Repository, private val runner: ProcessRunner, p
         Files.writeString(dir.resolve("proof.v"), source)
         Files.writeString(dir.resolve("proof.ys"), script)
         val r = runner.run(yosys, listOf("-Q", "-T", "-s", "proof.ys"), dir, job, token)
-        val artifacts = listOf(file("proof.v", source, "rtl"), file("proof.ys", script, "experiment"), file("yosys.log", r.log))
+        val artifacts = listOf(file("proof.v", source, "rtl"),file("reference.v",oracle,"rtl"),
+            file("proof.ys", script, "experiment"),file("yosys.log", r.log))
         val success = r.log.lineSequence().count { "SAT proof finished - no model found: SUCCESS!" in it }
         val status = when {
             "SAT proof finished - model found: FAIL!" in r.log || "proof did fail" in r.log -> Outcome.FAIL

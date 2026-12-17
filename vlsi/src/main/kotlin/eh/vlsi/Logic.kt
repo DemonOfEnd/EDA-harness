@@ -10,6 +10,17 @@ data class LogicRow(val input: String, val output: String, val violations: List<
 @Serializable
 data class LogicTable(val inputs: List<String>, val outputs: List<String>, val rows: List<LogicRow>,
                       val method: String = "bidirectional-static-switch-v1") {
+    init {
+        ensure(method == "bidirectional-static-switch-v1" && inputs.size in 1..12 && outputs.size in 1..32 &&
+            (inputs+outputs).distinct().size == inputs.size + outputs.size && rows.size == (1 shl inputs.size)) {
+            "Invalid logic table interface or coverage"
+        }
+        (inputs+outputs).forEach(::signal)
+        ensure(rows.withIndex().all { (i,row) ->
+            row.input == i.toString(2).padStart(inputs.size,'0') && row.output.length == outputs.size &&
+                row.output.all { it in "01xz" } && (row.output.all { it in "01" } || row.violations.isNotEmpty())
+        }) { "Malformed, reordered or ambiguous logic vector" }
+    }
     fun matches(gate: Gate) = inputs == gate.inputs && outputs == gate.outputs &&
         rows.map { it.output } == gate.truth() && rows.all { it.violations.isEmpty() }
 }
@@ -77,19 +88,34 @@ object Conduction {
 
 @Serializable
 data class ArchitectureIR(val top: String, val function: Gate, val ports: Map<String, Port>,
-                          val topology: String, val truth: List<String>)
+                          val topology: String, val truth: List<String>) {
+    init {
+        signal(top)
+        ensure(ports == function.interfacePorts() && truth == function.truth() &&
+            (topology == "EXPLICIT" || Topology.entries.any { it.name == topology })) { "Architecture violates functional intent" }
+        if (topology != "EXPLICIT") Intent(top,function,topology=Topology.valueOf(topology))
+    }
+}
 
 @Serializable
 data class TechnologyIR(val name: String = "educational-mocmos", val version: String = "9.08-level1-v1",
                         val lambda: Quantity = Quantity(200.0, "nm"),
                         val supply: Quantity = Quantity(3.3, "V"), val load: Quantity = Quantity(10.0, "fF"),
-                        val process: String = "illustrative LEVEL=1 models, no fabrication PDK")
+                        val process: String = "illustrative LEVEL=1 models, no fabrication PDK") {
+    init {
+        key(name)
+        ensure(version.isNotBlank() && process.isNotBlank() && lambda.unit == "nm" && supply.unit == "V" &&
+            load.unit == "fF" && listOf(lambda,supply,load).all { it.value > 0 }) { "Invalid technology units or values" }
+    }
+}
 
 @Serializable
 data class ConstraintsIR(val requiredOutputs: List<String>, val expectedRows: List<String>,
                          val maxDelayPs: Double? = null, val maxPowerUw: Double? = null) {
     init {
-        ensure(requiredOutputs.isNotEmpty() && expectedRows.all { row -> row.length == requiredOutputs.size && row.all { it == '0' || it == '1' } }) {
+        requiredOutputs.forEach(::signal)
+        ensure(requiredOutputs.size in 1..32 && requiredOutputs.distinct() == requiredOutputs &&
+            expectedRows.size in 2..4096 && Integer.bitCount(expectedRows.size) == 1 && expectedRows.all { row -> row.length == requiredOutputs.size && row.all { it == '0' || it == '1' } }) {
             "Invalid functional requirements"
         }
         listOfNotNull(maxDelayPs, maxPowerUw).forEach { ensure(it.isFinite() && it > 0) { "Invalid electrical constraint" } }
