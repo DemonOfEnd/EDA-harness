@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import pathlib
 import subprocess
 import sys
@@ -18,6 +19,8 @@ FORBIDDEN = [
     ".gradle/caches/state.json", "docs/.cache/page.md", "scripts/__pycache__/x.pyc",
     "benchmarks/artifacts/report.json", "docs/tmp/report.md", ".env", "test.sqlite-wal",
     "harness/src/test/resources/corpus.jelib", "output.vcd", "download.tar.gz", "cache/.lock",
+    "scripts/vendor/eqy.py", "docs/dependencies/license.md", "benchmarks/cache/traces.json",
+    "scripts/eda/tool.py", "examples/third_party/other.v", "docs/caches/agent.md", "benchmarks/bazel-bin/a.json",
 ]
 ALLOWED = [WRAPPER, "gradlew", "gradlew.bat", "gradle/wrapper/gradle-wrapper.properties",
            "gradle/verification-metadata.xml", "kernel/src/main/kotlin/eh/kernel/Model.kt",
@@ -48,7 +51,9 @@ def scan() -> None:
 
     paths = set()
     blobs: dict[str, set[str]] = {}
-    commits = git("rev-list", "--all", "--reflog").decode().splitlines()
+    # Include commits lost from refs and reflogs when their objects still exist locally.
+    inventory = git("cat-file", "--batch-all-objects", "--batch-check=%(objecttype) %(objectname)")
+    commits = sorted({row.split()[1] for row in inventory.decode().splitlines() if row.startswith("commit ")})
     for ref in [*commits, "INDEX"]:
         raw = git("ls-files", "-s", "-z") if ref == "INDEX" else git("ls-tree", "-r", "-z", ref)
         for record in filter(None, raw.split(b"\0")):
@@ -75,21 +80,34 @@ def scan() -> None:
                 failures.append(f"oversized blob {oid} at {sorted(blobs[oid])}")
             else:
                 small.append(oid)
-        for oid in small:
-            content = git("cat-file", "blob", oid)
-            if blobs[oid] == {WRAPPER}:
-                if hashlib.sha256(content).hexdigest() != WRAPPER_SHA:
-                    failures.append(f"unverified Gradle Wrapper JAR {oid}")
-            elif b"\0" in content[:8192] or content.startswith((b"PK\x03\x04", b"\x7fELF")):
-                failures.append(f"unexpected binary at {sorted(blobs[oid])}")
-            elif b"package com.sun.electric" in content and any(
-                    f.endswith((".java", ".kt")) for f in blobs[oid]):
-                failures.append(f"Electric source at {sorted(blobs[oid])}")
+        # Batch to avoid a new Git process for every historical blob. Bound peak buffering.
+        for start in range(0, len(small), 16):
+            chunk = small[start:start + 16]
+            stream = io.BytesIO(git("cat-file", "--batch", data=("\n".join(chunk) + "\n").encode()))
+            for oid in chunk:
+                identity, kind, size = stream.readline().decode().split()
+                if identity != oid or kind != "blob":
+                    sys.exit("Unexpected git cat-file response")
+                content = stream.read(int(size))
+                if len(content) != int(size) or stream.read(1) != b"\n":
+                    sys.exit("Truncated git cat-file response")
+                check_content(oid, content, blobs, failures)
 
     if failures:
         sys.exit("\n".join(failures))
     print(f"OK: {len(commits)} commits, index, {len(paths)} unique paths, {len(blobs)} blobs,"
           f" {len(FORBIDDEN) + len(ALLOWED)} path checks")
+
+
+def check_content(oid, content, blobs, failures):
+    if blobs[oid] == {WRAPPER}:
+        if hashlib.sha256(content).hexdigest() != WRAPPER_SHA:
+            failures.append(f"unverified Gradle Wrapper JAR {oid}")
+    elif b"\0" in content or content.startswith((b"PK\x03\x04", b"\x7fELF")):
+        failures.append(f"unexpected binary at {sorted(blobs[oid])}")
+    elif b"package com.sun.electric" in content and any(
+            f.endswith((".java", ".kt")) for f in blobs[oid]):
+        failures.append(f"Electric source at {sorted(blobs[oid])}")
 
 
 if __name__ == "__main__":

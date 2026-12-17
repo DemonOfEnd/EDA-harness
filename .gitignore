@@ -93,14 +93,19 @@
 !/thermal/src/**/resources/META-INF/services/*
 
 # Never stage imported source trees, local installations or downloaded files.
-/vendor/
-/third_party/
-/third-party/
-/external/
-/eda/
-/tools/
-/engines/
-/dependencies/
+vendor/
+third_party/
+third-party/
+external/
+eda/
+tools/
+engines/
+dependencies/
+cache/
+caches/
+staging/
+bazel-*/
+.local-deps/
 /com/sun/electric/
 **/com/sun/electric/
 **/org/gnu/electric/
