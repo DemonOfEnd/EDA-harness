@@ -163,7 +163,11 @@ class Gateway(val repo: Repository, val runner: ProcessRunner, val options: Opti
     fun verify(a: JsonObject, simulate: Boolean, token: Cancellation = budget()): JsonElement {
         val p = a.string("project")
         val revision = repo.publication(p, a.opt("revision")).revision
-        val mode = if (simulate) Mode.STANDARD else a.mode()
+        val mode = when {
+            !simulate -> a.mode()
+            a.opt("analysis") == "TRANSIENT" -> Mode.RESEARCH
+            else -> Mode.STANDARD
+        }
         return proofSummary(repo.check(p, revision, mode, domain(token)))
     }
 
@@ -231,8 +235,8 @@ class Gateway(val repo: Repository, val runner: ProcessRunner, val options: Opti
             mapOf("first" to digest,"second" to digest)) { a -> json(repo.compare(a.string("project"), a.string("first"), a.string("second"))) },
         Tool("verify", "Run the specified policy against an immutable revision. Check accepted and individual statuses.",
             emptyList(), optionalRevision + mapOf("mode" to enumField<Mode>()), true) { verify(it, false) },
-        Tool("simulate", "Simulate the native transistor network using Icarus and record the waveform and proof.",
-            emptyList(), optionalRevision, true) { verify(it, true) },
+        Tool("simulate", "Run Icarus on the native network. TRANSIENT also measures ngspice delay and power at three educational corners.",
+            emptyList(), optionalRevision + mapOf("analysis" to textField(options = listOf("DIGITAL","TRANSIENT"))), true) { verify(it, true) },
         Tool("evidence_read", "Read a proof summary or a bounded byte range by project-scoped artifact hash.",
             listOf("hash"), mapOf("hash" to digest, "offset" to numberField(0, Int.MAX_VALUE),
                 "length" to numberField(1,65536), "format" to textField(options = listOf("utf8","base64","summary"))), action = ::readEvidence),

@@ -11,8 +11,8 @@ object VlsiPolicies : PolicySource {
         ensure(domain == "vlsi", Code.UNSUPPORTED) { "Unknown domain" }
         val checks = mutableSetOf("structure", "erc", "reopen", "schematic-drc", "truth")
         if (mode != Mode.QUICK) checks += listOf("simulation", "equivalence")
-        if (mode == Mode.RESEARCH || mode == Mode.SIGN_OFF) checks += listOf("area", "transient")
-        if (mode == Mode.SIGN_OFF) checks += listOf("layout-drc", "ncc", "timing", "pvt", "properties")
+        if (mode == Mode.RESEARCH || mode == Mode.SIGN_OFF) checks += listOf("area", "transient", "pvt")
+        if (mode == Mode.SIGN_OFF) checks += listOf("layout-drc", "ncc", "timing", "properties", "partition-equivalence")
         return Policy(mode, checks.sorted(), buildJsonObject {
             put("contract", "eh-cmos-1")
             put("allowUnknownLogic", false)
@@ -31,6 +31,8 @@ class VlsiDomain(
     private val cas = repo.cas
     val electric = Electric(jar, repo.workspace, runner, token)
     private val digital = Digital(repo, runner, token)
+    private val analog = Analog(repo, runner, token)
+    private val formal = Formal(repo, runner, token)
 
     private inline fun <reified T> data(name: String, value: T, ir: String, native: Boolean = false) =
         Artifact(name, cas.json(value), "application/json", ir, native)
@@ -143,13 +145,28 @@ class VlsiDomain(
         val area = actual.devices.sumOf { it.width.toLong() * it.length }.toDouble()
         local("area", area > 0, "Sum of MOS gate areas. Excludes routing and cell whitespace",
             extracted.file("extracted.tsv"), measurements = mapOf("gateArea" to Quantity(area, "lambda^2")))
-        for (name in policy.required - checks.map { it.name }.toSet()) {
+        val remaining = policy.required - checks.map { it.name }.toSet()
+        for (name in remaining.sortedBy { it == "pvt" }) {
             token.check()
-            val engine = when (name) { "simulation" -> "iverilog"; "equivalence" -> "yosys"; else -> "eh-cmos" }
+            val engine = when (name) {
+                "simulation" -> "iverilog"
+                "equivalence" -> "yosys"
+                "transient", "pvt" -> "ngspice"
+                "partition-equivalence" -> "eqy"
+                "properties" -> "sby"
+                else -> "eh-cmos"
+            }
             checks += try {
                 when (name) {
                     "simulation" -> digital.simulate(actual, gate)
                     "equivalence" -> digital.formal(actual, gate)
+                    "properties", "partition-equivalence" -> formal.prove(actual, gate, name == "properties")
+                    "transient", "pvt" -> {
+                        ensure(candidate.technology.manifest == Canonical.hash(TechnologyIR()), Code.UNSUPPORTED) {
+                            "No matching analog technology manifest"
+                        }
+                        analog.check(actual, gate, name == "pvt", checks.find { it.name == "transient" })
+                    }
                     else -> fail(Code.UNSUPPORTED, "No configured verification path for $name")
                 }
             } catch (e: HarnessFailure) { incident(name, engine, e) }
