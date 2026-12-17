@@ -16,13 +16,23 @@ class Policies(private val domains: Map<String, PolicySource>) : PolicySource {
     override fun forRevision(revision: Revision, mode: Mode) = get(revision.domain).forRevision(revision,mode)
 }
 
-internal enum class Suite { PHYSICAL }
+internal enum class Suite {
+    PHYSICAL, T1, T2, T3, T4, T5, T6, T7;
+
+    val prefix get() = name.lowercase()
+    val sources get() = buildList {
+        add("$prefix.sv")
+        if (this@Suite == T5 || this@Suite == T7) add("rv32.sv")
+        if (this@Suite == T6 || this@Suite == T7) add("memory.sv")
+    }
+}
 
 internal object BenchmarkPolicies : PolicySource {
     override fun forDomain(domain: String, mode: Mode): Policy {
         ensure(mode == Mode.STANDARD,Code.POLICY) { "Benchmark policy is fixed" }
         val checks = when (domain) {
             "bench-physical" -> listOf("routing","timing")
+            "bench-rtl" -> listOf("rtl-sim","synthesis","mapped-sim")
             else -> fail(Code.UNSUPPORTED,"Unknown benchmark")
         }
         return Policy(mode,checks.sorted(),buildJsonObject {
@@ -51,12 +61,15 @@ internal class Benchmarks(private val gateway: Gateway) {
     }
 
     private fun input(ctx: TaskContext, suite: Suite): Revision {
-        val folder = suite.name.lowercase()
+        val folder = if (suite == Suite.PHYSICAL) "physical" else "rtl"
         val files = when (suite) {
             Suite.PHYSICAL -> listOf(
                 bundled(folder,"chain.v","rtl"),bundled(folder,"chain.sdc","constraint"),
                 bundled(folder,"tutorial.lib","technology"),bundled(folder,"tutorial.lef","technology"),
                 bundled(folder,"route.tcl","experiment"),bundled(folder,"chain.tcl","experiment"))
+            else -> suite.sources.map { bundled(folder,it,"rtl") } + listOf(
+                bundled(folder,"tb.sv","experiment"), bundled(folder,"oracles.py","reference"),
+                bundled(folder,"${suite.prefix}.in","stimulus"), bundled(folder,"${suite.prefix}.out","reference"))
         }
         val tech = Artifact("technology.json",cas.json(buildJsonObject {
             put("suite",suite.name)
@@ -74,6 +87,7 @@ internal class Benchmarks(private val gateway: Gateway) {
         val evidence = repo.evaluate(fixture,Mode.STANDARD,Verifier { revision, policy ->
             val results = when (suite) {
                 Suite.PHYSICAL -> physical(revision,ctx)
+                else -> RtlBenchmark(repo,runner,ctx,suite,revision).verify()
             }
             Evidence(revision.hash(),revision.artifacts.associate { it.name to it.blob.hash },revision.technology,
                 policy,policy.hash(),results.sortedBy { it.name })

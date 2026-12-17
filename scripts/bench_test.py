@@ -28,6 +28,25 @@ def run(work, suites):
                 assert artifacts["violations.rpt"]["bytes"] == 0
                 body = c.artifact(project, artifacts["routed.def"]["hash"]).decode()
                 assert body.count("+ ROUTED metal") == 5
+            elif suite in {f"T{i}" for i in range(1,8)}:
+                counts = [4, 787, 643, 46, 778, 615, 473]
+                rows = counts[int(suite[1:])-1]
+                checks = {check["name"]: check for check in proof["checks"]}
+                assert set(checks) == {"rtl-sim", "mapped-sim", "synthesis"}
+                expected = c.artifact(project, proof["inputs"][suite.lower()+".out"]).decode().splitlines()
+                assert len(expected) == rows
+                gates = {a["name"]: a["blob"] for a in checks["synthesis"]["artifacts"]}
+                assert checks["mapped-sim"]["configuration"]["sources"] == {"gates.v": gates["gates.v"]["hash"]}
+                assert checks["synthesis"]["measurements"]["genericCells"]["value"] > 0
+                for name in ("rtl-sim", "mapped-sim"):
+                    value = checks[name]
+                    assert value["measurements"]["samples"]["value"] == rows
+                    artifacts = {a["name"]: a["blob"] for a in value["artifacts"]}
+                    assert artifacts["trace.vcd"]["bytes"] > 100
+                    log = c.artifact(project, artifacts["simulation.log"]["hash"]).decode().splitlines()
+                    assert [line for line in log if line.startswith("EH_")] == [
+                        f"EH_SAMPLE {i} {y}" for i, y in enumerate(expected)
+                    ] + [f"EH_COMPLETE {rows}"]
             print(json.dumps(result, sort_keys=True), flush=True)
         assert c.call("project_state", project=project)["head"]["sequence"] == 0
 
@@ -35,7 +54,7 @@ def run(work, suites):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--workspace", type=Path)
-    parser.add_argument("suites", nargs="*", default=["PHYSICAL"])
+    parser.add_argument("suites", nargs="*", default=["T1","T2","T3","T4","T5","T6","T7","PHYSICAL"])
     opt = parser.parse_args()
     if opt.workspace:
         run(opt.workspace.resolve(), opt.suites)

@@ -132,7 +132,7 @@ fun main(args: Array<String>) {
         exited.await(10, java.util.concurrent.TimeUnit.SECONDS)
     })
     try {
-        val policies = Policies(mapOf("vlsi" to VlsiPolicies, "bench-physical" to BenchmarkPolicies))
+        val policies = Policies(mapOf("vlsi" to VlsiPolicies, "bench-physical" to BenchmarkPolicies, "bench-rtl" to BenchmarkPolicies))
         Repository(options.workspace, limits.diskMiB * MIB, policies).use { repo ->
             val governor = Governor(repo.workspace.root, limits)
             ProcessRunner(governor, Tools(options.tools)).use { runner ->
