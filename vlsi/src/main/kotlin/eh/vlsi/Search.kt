@@ -2,6 +2,7 @@ package eh.vlsi
 
 import eh.kernel.*
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.*
 import kotlin.math.ln
 
 @Serializable
@@ -99,7 +100,7 @@ data class SearchReport(
 )
 
 /** All state is reconstructible by iterating the same sequence against verified content-addressed samples. */
-class Search(private val base: Intent, private val plan: ExperimentIR) {
+class Search(private val base: Intent, private val plan: ExperimentIR, private val legacyFlat: Boolean = false) {
     private val tested = linkedMapOf<Intent, Trial>()
     private val invalidGeometry = mutableSetOf<Intent>()
     fun skipGeometry(intent: Intent) {
@@ -110,6 +111,7 @@ class Search(private val base: Intent, private val plan: ExperimentIR) {
     private var stagnant = 0
 
     init {
+        ensure(!legacyFlat || !base.hierarchical,Code.INTEGRITY) { "Legacy measurements must be flat" }
         ensure(fixed.distinct().size == fixed.size && base !in fixed) { "Sweep duplicates the reference or another point" }
     }
 
@@ -121,7 +123,11 @@ class Search(private val base: Intent, private val plan: ExperimentIR) {
                 if (spec.nWidth + sign * stepN in 1..10000) add(spec.copy(nWidth = spec.nWidth + sign * stepN))
                 if (spec.pWidth + sign * stepP in 1..10000) add(spec.copy(pWidth = spec.pWidth + sign * stepP))
             }
-        }.sortedBy { sha256("${plan.seed}/${Canonical.hash(it)}") }
+        }.sortedBy {
+            val identity = if (!legacyFlat) Canonical.hash(it)
+                else Canonical.hash(JsonObject(Canonical.codec.encodeToJsonElement(it).jsonObject - "hierarchical"))
+            sha256("${plan.seed}/$identity")
+        }
     }
 
     private fun initial(): List<Intent> {

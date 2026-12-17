@@ -133,6 +133,8 @@ class Gateway(val repo: Repository, val runner: ProcessRunner, val options: Opti
         val p = a.string("project")
         val operation = a.string("operation")
         val limit = a.int("limit", 30)
+        if (operation == "provenance") return Provenance(repo).page(a)
+        ensure("proof" !in a && "report" !in a && "offset" !in a) { "proof, report and offset require provenance" }
         if (operation == "history") return json(repo.history(p, limit))
         val seq = repo.publication(p, a.opt("revision")).sequence
         return when (operation) {
@@ -256,9 +258,10 @@ class Gateway(val repo: Repository, val runner: ProcessRunner, val options: Opti
                 }
             }
         },
-        Tool("project_query", "Page history and graph entities or traverse dependency paths. Impact follows incoming edges.",
+        Tool("project_query", "Query entities and paths. Impact follows incoming edges. Use provenance with a revision, proof or experiment report and page via offset.",
             listOf("operation"), optionalRevision + mapOf(
-                "operation" to textField(options = listOf("history","list","counts","impact","path","cycle","subgraph","changes")),
+                "operation" to textField(options = listOf("history","list","counts","impact","path","cycle","subgraph","changes","provenance")),
+                "proof" to digest, "report" to digest, "offset" to numberField(0,1000000),
                 "since" to digest, "kind" to identifier, "after" to entityId, "start" to entityId, "destination" to entityId,
                 "relation" to identifier, "depth" to numberField(0,64), "limit" to numberField(1,100)), action = ::query),
         Tool("design_inspect", "Read a bounded page of native circuit devices or thermal nodes with computed temperatures.", emptyList(),
