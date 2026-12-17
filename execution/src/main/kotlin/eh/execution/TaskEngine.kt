@@ -294,12 +294,15 @@ class TaskEngine(
             put("wallMs", token.elapsedMillis())
             put("budgetSeconds", governor.limits.taskSeconds)
             put("attempt", t.attempt)
+            token.meter.snapshot().forEach { (k,v) -> put(k,v) }
         }
         db.write { c ->
             val updated = c.change("""UPDATE tasks SET state=?,result=?,diagnostic=?,updated=?,ready_at=?,resources=?,
                 progress=CASE WHEN ?='SUCCEEDED' THEN 100 ELSE progress END WHERE id=? AND state='RUNNING'""", state.name,
                 result?.let { Canonical.render(it) }, diagnostic?.let { Canonical.render(it) }, now, ready, Canonical.render(usage), state.name, t.id)
             if (updated == 1) c.audit(t.project, "task-${state.name.lowercase()}", t.id)
+            else c.change("UPDATE tasks SET resources=? WHERE id=? AND state='CANCELLED' AND attempt=?",
+                Canonical.render(usage),t.id,t.attempt)
         }
     }
 

@@ -23,19 +23,7 @@ data class Hardware(
         fun discover(root: Path): Hardware {
             val os = ManagementFactory.getOperatingSystemMXBean() as? OperatingSystemMXBean
             val runtime = Runtime.getRuntime()
-            val sys = Path.of("/sys/class/drm")
-            val gpu = mutableListOf<String>()
-            val probe = if (Files.isDirectory(sys)) {
-                runCatching {
-                    Files.newDirectoryStream(sys).use { files ->
-                        files.filter { it.fileName.toString().matches(Regex("card[0-9]+")) }.forEach { card ->
-                            val vendor = Files.readString(card.resolve("device/vendor")).trim()
-                            val device = Files.readString(card.resolve("device/device")).trim()
-                            gpu.add("PCI $vendor:$device")
-                        }
-                    }
-                }.fold({ "linux-drm" }, { "partial" })
-            } else "unavailable"
+            val (gpu,probe) = DisplayProbe.result
             return Hardware(runtime.availableProcessors(), (os?.totalMemorySize ?: runtime.maxMemory()) / MIB,
                 (os?.freeMemorySize ?: runtime.freeMemory()) / MIB, Files.getFileStore(root).usableSpace / MIB,
                 gpu.sorted(), probe, System.getProperty("os.name"), System.getProperty("os.arch"))
@@ -73,6 +61,7 @@ data class Limits(
 class Cancellation(seconds: Int, private val cancelled: () -> Boolean = { false }) {
     private val start = System.nanoTime()
     private val duration = TimeUnit.SECONDS.toNanos(seconds.toLong())
+    internal val meter = ResourceMeter()
     private val flag = AtomicBoolean(false)
     fun cancel() { flag.set(true) }
     fun elapsedMillis() = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start)
@@ -101,6 +90,7 @@ class Governor(val root: Path, val limits: Limits = Limits.adaptive(Hardware.dis
         fun adjust(u: Usage, sign: Long) = Usage(u.cpus + sign * request.cpus, u.memoryMiB + sign * request.memoryMiB,
             u.diskMiB + sign * request.diskMiB, u.processes + sign * request.processes)
         ensure(within(adjust(Usage(0, 0, 0, 0), 1)), Code.RESOURCE_LIMIT) { "Reservation exceeds this runner's limits" }
+        val requestedAt = System.nanoTime()
         lock.withLock {
             while (true) {
                 token.check()
@@ -116,7 +106,13 @@ class Governor(val root: Path, val limits: Limits = Limits.adaptive(Hardware.dis
                 released.await(150, TimeUnit.MILLISECONDS)
             }
         }
-        try { return block() }
-        finally { lock.withLock { used = adjust(used, -1); released.signalAll() } }
+        val started = System.nanoTime()
+        try {
+            token.check()
+            return block()
+        } finally {
+            token.meter.reservation(request,started-requestedAt,System.nanoTime()-started)
+            lock.withLock { used = adjust(used, -1); released.signalAll() }
+        }
     }
 }

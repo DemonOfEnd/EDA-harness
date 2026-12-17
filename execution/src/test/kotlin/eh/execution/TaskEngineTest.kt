@@ -115,6 +115,89 @@ class TaskEngineTest {
         }
     }
 
+    @Test fun independentBranchesCanOverlapAndJoinAfterBoth() {
+        val governor = Governor(root,limits)
+        val admitted = minOf(governor.parallelism,2)
+        val ready = CountDownLatch(admitted)
+        val release = CountDownLatch(1)
+        val complete = AtomicInteger()
+        val concurrent = AtomicInteger()
+        val peak = AtomicInteger()
+        repo().use { r ->
+            TaskEngine(r,governor,TaskHandler { ctx,_,_ ->
+                governor.reserve(Resources(1,8,2),ctx.token) {
+                    if (ctx.key == "join") {
+                        ensure(complete.get() == 2,Code.INTEGRITY) { "Join executed early" }
+                    } else {
+                        peak.accumulateAndGet(concurrent.incrementAndGet(),::maxOf)
+                        ready.countDown()
+                        ensure(release.await(15,TimeUnit.SECONDS)) { "No permission to finish" }
+                        concurrent.decrementAndGet()
+                        complete.incrementAndGet()
+                    }
+                    buildJsonObject { put("completed",complete.get()) }
+                }
+            }).use { engine ->
+                val first = engine.submit(request("first"))
+                val second = engine.submit(request("second"))
+                val join = engine.submit(request("join",listOf(first.id,second.id)))
+                try {
+                    assertTrue(ready.await(10,TimeUnit.SECONDS))
+                    assertEquals(TaskState.QUEUED,engine.status("p",join.id).state)
+                    assertEquals(admitted,peak.get())
+                    assertEquals(admitted.toLong(),governor.reserved.cpus)
+                } finally { release.countDown() }
+                val done = engine.await(join.id,TaskState.SUCCEEDED)
+                assertEquals(2,done.result!!.getValue("completed").jsonPrimitive.int)
+                val usage = engine.status("p",first.id).resources!!
+                assertEquals(1,usage.getValue("reservations").jsonPrimitive.int)
+                assertEquals(8,usage.getValue("largestMemoryReservationMiB").jsonPrimitive.int)
+                assertEquals(Usage(0,0,0,0),governor.reserved)
+                println("Concurrent task peak = ${peak.get()}, configured concurrency = $admitted")
+            }
+        }
+    }
+
+    @Test fun cancellationStopsWorkerDescendantsAndKeepsAccounting() {
+        val governor = Governor(root,limits)
+        val tools = Tools()
+        val cp = Path.of(ProcessProbe::class.java.protectionDomain.codeSource.location.toURI()).toString() +
+            java.io.File.pathSeparator + Path.of(kotlin.Unit::class.java.protectionDomain.codeSource.location.toURI())
+        val dir = Files.createDirectory(root.resolve("children"))
+        fun until(condition: () -> Boolean) {
+            val end = System.nanoTime()+TimeUnit.SECONDS.toNanos(15)
+            while (!condition() && System.nanoTime() < end) Thread.sleep(25)
+            assertTrue(condition())
+        }
+        repo().use { r ->
+            ProcessRunner(governor,tools).use { runner ->
+                TaskEngine(r,governor, TaskHandler { ctx,_,_ ->
+                    runner.run(tools.java,listOf("-Xmx48m","-cp",cp,ProcessProbe::class.java.name,"tree"),
+                        dir,Resources(1,192,8,2),ctx.token)
+                    buildJsonObject { put("unexpected",true) }
+                }).use { engine ->
+                    val task = engine.submit(request("tree"))
+                    val tracking = dir.resolve("ready")
+                    until { Files.isRegularFile(tracking) }
+                    val children = Files.readAllLines(dir.resolve("pids")).map { ProcessHandle.of(it.toLong()).orElseThrow() }
+                    assertEquals(2,children.size)
+                    assertTrue(children.all { it.isAlive })
+                    Thread.sleep(200)
+                    assertEquals(TaskState.CANCELLED,engine.cancel("p",task.id).state)
+                    until { children.none { it.isAlive } && engine.status("p",task.id).resources != null }
+                    val info = engine.status("p",task.id)
+                    assertEquals(TaskState.CANCELLED,info.state)
+                    assertNull(info.result)
+                    val meter = info.resources!!
+                    assertEquals(1,meter.getValue("workerCommands").jsonPrimitive.int)
+                    assertEquals(2,meter.getValue("observedPeakProcessTree").jsonPrimitive.int)
+                    assertTrue(meter.getValue("reservedCoreMs").jsonPrimitive.long>0)
+                    assertEquals(Usage(0,0,0,0),governor.reserved)
+                }
+            }
+        }
+    }
+
     @Test fun reservationsAndLimits() {
         val gov = Governor(root, limits)
         assertThrows(HarnessFailure::class.java) { limits.copy(strictOsLimits = true) }
@@ -152,6 +235,15 @@ object ProcessProbe {
                 check(System.getenv().keys.none { it in setOf("JAVA_HOME","GRADLE_USER_HOME","SSH_AUTH_SOCK","OPENAI_API_KEY") })
                 check(System.getenv("HOME") == Path.of("").toRealPath().toString())
                 println("clean")
+            }
+            "tree" -> {
+                val child = ProcessBuilder(Path.of(System.getProperty("java.home"),"bin","java").toString(),
+                    "-Xmx48m","-cp",System.getProperty("java.class.path"),ProcessProbe::class.java.name,"delay").start()
+                try {
+                    Files.write(Path.of("pids"),listOf(ProcessHandle.current().pid().toString(),child.pid().toString()))
+                    Files.createFile(Path.of("ready"))
+                    child.waitFor(25,TimeUnit.SECONDS)
+                } finally { child.destroyForcibly() }
             }
             "delay" -> Thread.sleep(30000)
             "flood" -> print("x".repeat(262144))

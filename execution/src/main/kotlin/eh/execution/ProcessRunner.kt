@@ -53,7 +53,7 @@ class ProcessRunner(val governor: Governor, val tools: Tools) : AutoCloseable {
         runCatching { process.waitFor(2, TimeUnit.SECONDS) }
     }
 
-    private fun volume(dir: Path, budget: Long) {
+    private fun volume(dir: Path, budget: Long): Long {
         var bytes = 0L
         var entries = 0
         Files.walk(dir).use { stream ->
@@ -68,6 +68,7 @@ class ProcessRunner(val governor: Governor, val tools: Tools) : AutoCloseable {
                 }
             }
         }
+        return bytes
     }
 
     /** The caller supplies only an adapter's fixed command grammar. There is no shell. */
@@ -102,6 +103,14 @@ class ProcessRunner(val governor: Governor, val tools: Tools) : AutoCloseable {
         val buffer = ByteArrayOutputStream()
         val readerFailure = AtomicReference<Throwable?>()
         var peak = 1
+        var peakDisk = 0L
+        val samples = mutableMapOf<Long,Long>()
+        fun sample(handle: ProcessHandle) {
+            handle.info().totalCpuDuration().ifPresent { cpu ->
+                samples[handle.pid()] = maxOf(samples[handle.pid()] ?: 0L,cpu.toMillis())
+            }
+        }
+        fun cpuTime() = samples.values.takeIf { it.isNotEmpty() }?.sum()
         val reader = thread(name = "eh-engine-output", isDaemon = true) {
             try {
                 process.inputStream.use { input ->
@@ -126,10 +135,12 @@ class ProcessRunner(val governor: Governor, val tools: Tools) : AutoCloseable {
                 ensure(now < timeoutSeconds * 1000L, Code.TIMEOUT) { "${executable.name} timed out" }
                 observed.removeIf { !it.isAlive }
                 process.descendants().use { descendants -> descendants.limit(resources.processes.toLong()).forEach { observed += it } }
+                sample(process.toHandle())
+                observed.forEach(::sample)
                 peak = maxOf(peak, observed.size + 1)
                 ensure(peak <= resources.processes, Code.RESOURCE_LIMIT) { "Process reservation exceeded" }
                 if (now >= nextDiskCheck) {
-                    volume(real, resources.diskMiB * MIB)
+                    peakDisk = maxOf(peakDisk,volume(real,resources.diskMiB * MIB))
                     nextDiskCheck = now + 250
                 }
                 process.waitFor(40, TimeUnit.MILLISECONDS)
@@ -139,13 +150,14 @@ class ProcessRunner(val governor: Governor, val tools: Tools) : AutoCloseable {
             reader.join(2000)
             readerFailure.get()?.let { throw it }
             ensure(!reader.isAlive, Code.ENGINE_ERROR) { "Engine output still open after termination" }
-            volume(real, resources.diskMiB * MIB)
-            val cpu = process.info().totalCpuDuration().orElse(null)?.toMillis()
-            ProcessResult(process.exitValue(), buffer.toString(Charsets.UTF_8), elapsed(), cpu, peak)
+            peakDisk = maxOf(peakDisk,volume(real,resources.diskMiB * MIB))
+            sample(process.toHandle())
+            ProcessResult(process.exitValue(), buffer.toString(Charsets.UTF_8), elapsed(), cpuTime(), peak)
         } catch (_: InterruptedException) {
             fail(Code.CANCELLED, "Process interrupted")
         } finally {
             if (process.isAlive || observed.any { it.isAlive }) terminate(process, observed)
+            token.meter.process(elapsed(),buffer.size(),peak,peakDisk,cpuTime())
             process.inputStream.close()
             processes.remove(process)
         }

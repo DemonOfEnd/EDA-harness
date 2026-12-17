@@ -38,6 +38,11 @@ def run(work):
         done = wait(c, p, task)
         assert done["progress"] == 100 and done["resources"]["wallMs"] > 0
         assert done["result"]["verification"]["accepted"]
+        metrics = done["resources"]
+        assert metrics["workerCommands"] >= 6 and metrics["reservations"] >= metrics["workerCommands"]
+        assert metrics["observedPeakProcessTree"] >= 1 and metrics["observedPeakWorkerBytes"] > 0
+        assert metrics["capturedOutputBytes"] > 0 and metrics["reservedCoreMs"] >= metrics["workerWallMs"] - metrics["workerCommands"]
+        print("Observed worker metrics", metrics, flush=True)
         revision = done["result"]["publication"]["revision"]
         assert c.call("design_inspect", project=p)["intent"]["gate"] == "MUX2"
         check = dict(project=p, operation="verify", idempotencyKey="proof",
