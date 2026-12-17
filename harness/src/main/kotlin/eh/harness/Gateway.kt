@@ -72,7 +72,8 @@ class Gateway(val repo: Repository, val runner: ProcessRunner, val options: Opti
                 when (name) {
                     "design_create" -> {
                         val spec = Intent(a.string("name"), Gate.valueOf(a.string("gate")), a.int("nWidth",3), a.int("pWidth",6),
-                            a.int("length",2), a.opt("topology")?.let(Topology::valueOf) ?: Topology.STATIC)
+                            a.int("length",2), a.opt("topology")?.let(Topology::valueOf) ?: Topology.STATIC,
+                            hierarchical=a["hierarchical"]?.jsonPrimitive?.boolean ?: false)
                         vlsi.create(project, base, spec, layout = layout == true)
                     }
                     "design_import" -> {
@@ -170,6 +171,10 @@ class Gateway(val repo: Repository, val runner: ProcessRunner, val options: Opti
             put("nets", circuit.nets().size)
             put("devices", circuit.devices.size)
             put("instances", json(circuit.devices.drop(offset).take(limit)))
+            vlsi.hierarchy(rev)?.let { h ->
+                put("subcells",json(h.leaves.associate { it.name to it.devices.size }))
+                put("cellInstances",json(h.uses.drop(offset).take(limit)))
+            }
             if (rev.artifacts.any { it.name == "layout.json" }) put("layout",json(repo.cas.decode<LayoutIR>(rev.artifact("layout.json").blob)))
             put("artifacts", json(rev.artifacts))
         }
@@ -253,7 +258,7 @@ class Gateway(val repo: Repository, val runner: ProcessRunner, val options: Opti
         Tool("design_inspect", "Read a bounded page of native circuit devices or thermal nodes with computed temperatures.", emptyList(),
             optionalRevision + mapOf("offset" to numberField(0,1000000), "limit" to numberField(1,100)), action = ::inspect),
         Tool("design_create", "Generate and verify one native CMOS cell. Supply base when replacing an existing head.",
-            listOf("name","gate","idempotencyKey"), change + layoutField + parameters + mapOf("name" to designName, "gate" to enumField<Gate>()),
+            listOf("name","gate","idempotencyKey"), change + layoutField + parameters + mapOf("name" to designName, "gate" to enumField<Gate>(),"hierarchical" to boolField()),
             true) { mutate("design_create", it) },
         Tool("design_patch", "Edit MOS dimensions in lambda, terminal nets or gate topology. Functional intent stays fixed.",
             listOf("base","idempotencyKey"), change + layoutField + parameters + mapOf("edits" to listField(deviceEdit,1,128)), true) {

@@ -52,10 +52,11 @@ final class SchematicIO {
 
     record Net(String name, List<Mos> devices, Map<String, PortCharacteristic> ports) {}
 
-    static Net parse(Path input) throws IOException {
+    static Net parse(Path input) throws IOException { return parse(Files.readAllLines(input)); }
+
+    static Net parse(List<String> lines) {
         var devices = new ArrayList<Mos>();
         var ports = new TreeMap<String, PortCharacteristic>();
-        List<String> lines = Files.readAllLines(input);
         if (lines.size() < 3 || lines.size() > 4096) throw new IllegalArgumentException("Invalid circuit size");
         String[] header = lines.get(0).split("\t", -1);
         if (header.length != 2 || !header[0].equals("cell")) throw new IllegalArgumentException("Missing cell");
@@ -75,13 +76,14 @@ final class SchematicIO {
         return new Net(name, List.copyOf(devices), Collections.unmodifiableMap(ports));
     }
 
-    Cell create(Library lib, Path input) throws IOException {
-        var net = parse(input);
+    Cell create(Library lib, Path input) throws IOException { return create(lib,parse(input),false); }
+
+    Cell create(Library lib, Net net, boolean leftPorts) {
         ports.putAll(net.ports);
         devices.addAll(net.devices);
         cell = requireNonNull(Cell.makeInstance(prefs, lib, net.name + "{sch}"));
         cell.setTechnology(tech);
-        if (isInverter()) inverter();
+        if (!leftPorts && isInverter()) inverter();
         else matrix();
         cell.lowLevelSetCreationDate(new Date(0));
         cell.lowLevelSetRevisionDate(new Date(0));
@@ -104,18 +106,18 @@ final class SchematicIO {
         return node;
     }
 
-    private PortInst pin(double x, double y) {
+    PortInst pin(double x, double y) {
         return requireNonNull(NodeInst.makeInstance(tech.wirePinNode, prefs,
                 new Point2D.Double(x, y), 0, 0, cell)).getOnlyPortInst();
     }
 
-    private PortInst port(String name, double x, double y) {
+    PortInst port(String name, double x, double y) {
         var pin = pin(x, y);
         requireNonNull(Export.newInst(cell, pin, name, prefs, ports.get(name)));
         return pin;
     }
 
-    private ArcInst wire(PortInst a, PortInst b) {
+    ArcInst wire(PortInst a, PortInst b) {
         return requireNonNull(ArcInst.makeInstance(tech.wire_arc, prefs, a, b), "wire creation");
     }
 
@@ -136,7 +138,7 @@ final class SchematicIO {
         }
     }
 
-    private void connect(String net, PortInst terminal) {
+    void connect(String net, PortInst terminal) {
         connections.computeIfAbsent(net, ignored -> new ArrayList<>()).add(terminal);
     }
 
@@ -152,9 +154,18 @@ final class SchematicIO {
             connect(m.drain, n.findPortInst("d"));
             x += 14;
         }
+        route(0);
+    }
+
+    void top(Cell parent, Map<String, PortCharacteristic> exports) {
+        this.cell = parent;
+        ports.putAll(exports);
+    }
+
+    void route(int firstY) {
         if (!connections.keySet().containsAll(ports.keySet()))
             throw new IllegalArgumentException("Unconnected export");
-        int y = 0;
+        int y = firstY;
         for (var entry : connections.entrySet()) {
             String net = entry.getKey();
             var terminals = entry.getValue();
@@ -174,7 +185,7 @@ final class SchematicIO {
         }
     }
 
-    private static String net(Netlist nl, PortInst terminal) {
+    static String net(Netlist nl, PortInst terminal) {
         Network network = requireNonNull(nl.getNetwork(terminal), "Disconnected terminal");
         return id(network.getName());
     }
@@ -184,7 +195,7 @@ final class SchematicIO {
         return dimension(Integer.toString((int)n));
     }
 
-    static void extract(Cell c, Path path) throws IOException {
+    static List<String> records(Cell c) {
         if (!c.isSchematic() || c.getTechnology() != Schematics.tech())
             throw new IllegalArgumentException("Expected a schematic");
         var nl = requireNonNull(c.getNetlist(), "Unavailable netlist");
@@ -217,8 +228,17 @@ final class SchematicIO {
         if (devices == 0) throw new IllegalArgumentException("No MOS devices");
         Collections.sort(rows);
         rows.add(0, "cell\t" + id(c.getName()));
-        Files.write(path, rows);
-        Files.writeString(Path.of("stats.tsv"), String.join("\t", "stats", "" + nl.getNumNetworks(),
+        return rows;
+    }
+
+    static void extract(Cell c, Path path) throws IOException {
+        var rows = records(c);
+        Files.write(path,rows);
+        statistics(c,c.getNetlist().getNumNetworks(),(int)rows.stream().filter(s -> s.startsWith("mos\t")).count());
+    }
+
+    static void statistics(Cell c, int nets, int devices) throws IOException {
+        Files.writeString(Path.of("stats.tsv"), String.join("\t", "stats", "" + nets,
                 "" + c.getNumNodes(), "" + c.getNumArcs(), "" + c.getNumPorts(), "" + devices) + "\n");
     }
 

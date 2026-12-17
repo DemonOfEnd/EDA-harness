@@ -7,7 +7,11 @@ import kotlinx.serialization.json.*
 import java.nio.file.Path
 
 object VlsiPolicies : PolicySource {
-    override fun forRevision(revision: Revision, mode: Mode) = applicable(revision.domain,mode,revision.artifacts.any { it.representation == "layout" })
+    override fun forRevision(revision: Revision, mode: Mode): Policy {
+        val base = applicable(revision.domain,mode,revision.artifacts.any { it.representation == "layout" })
+        return if (revision.artifacts.any { it.representation == "hierarchy" })
+            base.copy(required=(base.required+"hierarchy").sorted()) else base
+    }
 
     fun applicable(domain: String, mode: Mode, physical: Boolean): Policy {
         val standard = forDomain(domain,mode)
@@ -49,6 +53,10 @@ class VlsiDomain(
     fun intent(rev: Revision): Intent = cas.decode(rev.artifact("intent.json").blob)
     fun circuit(rev: Revision): Circuit = Circuit.parse(cas.text(rev.artifact("extracted.tsv").blob))
 
+    fun hierarchy(rev: Revision): Hierarchy? = rev.artifacts.singleOrNull { it.name == "hierarchy.tsv" }?.let {
+        Hierarchy.parse(cas.text(it.blob))
+    }
+
     private fun read(jelib: Artifact): FilesPort {
         val port = FilesPort(cas, token, listOf(jelib))
         electric.execute("read", buildJsonObject {}, port)
@@ -59,11 +67,16 @@ class VlsiDomain(
                layout: Boolean = false, incrementalFrom: Revision? = null): Revision {
         token.check()
         ensure(requested.name == intent.name && requested.ports == intent.gate.interfacePorts()) { "Incorrect interface" }
-        val input = Artifact("circuit.tsv", cas.put(requested.tsv()), "text/tab-separated-values", "circuit", true)
-        val port = FilesPort(cas, token, listOf(input),setOf("design.jelib"))
-        electric.execute("create", buildJsonObject {}, port)
+        val plan = if (intent.hierarchical) {
+            val preserved = incrementalFrom?.takeIf { this.intent(it).topology == intent.topology }?.let(::hierarchy)
+            val h = (preserved ?: Hierarchy.from(intent)).withDimensions(requested)
+            Artifact("plan.tsv",cas.put(h.tsv()),"text/tab-separated-values","hierarchy",true)
+        } else null
+        val input = Artifact("circuit.tsv", cas.put(requested.tsv()), "text/tab-separated-values", "circuit", plan == null)
+        val port = FilesPort(cas, token, listOf(plan ?: input),setOf("design.jelib"))
+        electric.execute(if (plan == null) "create" else "hierarchy", buildJsonObject {}, port)
         val native = port.file("design.jelib")
-        return compose(project, base, intent, input, native, read(native), false, layout, null, incrementalFrom)
+        return compose(project,base,intent,input,native,read(native),false,layout,null,incrementalFrom,plan)
     }
 
     fun importNative(project: String, base: String?, gate: Gate, bytes: ByteArray, layout: Boolean = false, gds: ByteArray? = null): Revision {
@@ -72,19 +85,24 @@ class VlsiDomain(
         val actual = Circuit.parse(extracted.text("extracted.tsv"))
         val n = actual.devices.firstOrNull { it.type == Polarity.N } ?: fail(Code.INVALID_INPUT, "Missing nMOS")
         val p = actual.devices.firstOrNull { it.type == Polarity.P } ?: fail(Code.INVALID_INPUT, "Missing pMOS")
-        val spec = Intent(actual.name, gate, n.width, p.width, n.length)
+        val spec = Intent(actual.name,gate,n.width,p.width,n.length,
+            hierarchical=extracted.written.any { it.name == "hierarchy.tsv" })
         val projection = Artifact("circuit.tsv", cas.put(actual.tsv()), "text/tab-separated-values", "circuit")
         return compose(project, base, spec, projection, native, extracted, true, layout || gds != null, gds, null)
     }
 
     private fun compose(project: String, base: String?, spec: Intent, source: Artifact, native: Artifact,
-                        read: FilesPort, imported: Boolean, layout: Boolean, gds: ByteArray?, incrementalFrom: Revision?): Revision {
+                        read: FilesPort, imported: Boolean, layout: Boolean, gds: ByteArray?, incrementalFrom: Revision?, plan: Artifact? = null): Revision {
         val actual = Circuit.parse(read.text("extracted.tsv"))
         val gate = spec.gate
         val table = Conduction.evaluate(actual, gate)
         val tech = TechnologyIR()
         val techFile = data("technology.json", tech, "technology", true)
         val techRef = Technology(tech.name, tech.version, techFile.blob.hash)
+        val structure = read.written.singleOrNull { it.name == "hierarchy.tsv" }
+        val hierarchy = structure?.let { Hierarchy.parse(cas.text(it.blob)) }
+        ensure((hierarchy != null) == spec.hierarchical && (hierarchy == null || hierarchy.flatten() == actual),
+            Code.INTEGRITY) { "Hierarchy and independent expansion disagree" }
         val strategy = if (actual == spec.build()) spec.topology.name else "EXPLICIT"
         val files = mutableListOf(
             source, native, read.file("extracted.tsv"), read.file("design.spi"), techFile,
@@ -97,20 +115,28 @@ class VlsiDomain(
         fun projection(input: List<String>, output: String, operation: String, loss: String) = Transformation(
             input, output, operation, "1", Fidelity.PROJECTION, listOf("scalar CMOS", "validated identifiers"), listOf(loss))
         val transforms = mutableListOf<Transformation>()
-        if (imported) transforms += projection(listOf(native.name), source.name, "native-import", "schematic geometry")
-        else transforms += Transformation(listOf(source.name), native.name, "electric-placement", "9.08",
-            Fidelity.SYNTHESIS, listOf("integral lambda"), listOf("layout is synthesized, not specified by the source"))
-        transforms += projection(listOf(native.name), "extracted.tsv", "electric-read", "graphics and wire coordinates")
+        if (plan != null) {
+            files += plan
+            transforms += projection(listOf(plan.name),source.name,"elaborate","module boundaries and instance bindings")
+        }
+        if (imported) transforms += projection(listOf(native.name),source.name,"native-import","cell boundaries, schematic geometry")
+        else transforms += Transformation(listOf(plan?.name ?: source.name),native.name,"electric-placement","9.08",
+            Fidelity.SYNTHESIS,listOf("integral lambda"),listOf("graphical positions synthesized by the adapter"))
+        if (structure != null) {
+            files += structure
+            transforms += projection(listOf(native.name),structure.name,"electric-hierarchy","drawing coordinates")
+        }
+        transforms += projection(listOf(native.name), "extracted.tsv", "electric-read", "cell boundaries, graphics and wire coordinates")
         transforms += projection(listOf(native.name, techFile.name), "design.spi", "electric-spice", "visual data and symbol geometry")
         transforms += projection(listOf("intent.json", "extracted.tsv"), "architecture.json", "architecture", "individual devices")
         transforms += projection(listOf("intent.json"), "constraints.json", "requirements", "sizing and topology")
         transforms += projection(listOf("extracted.tsv", "constraints.json"), "logic.json", "conduction", "timing and analog behavior")
         transforms += projection(listOf("extracted.tsv"), "switches.v", "switch-model", "dimensions and parasitics")
         if (layout) physical.build(actual,files,transforms,gds)
-        val nextGraph = CircuitGraph.build(actual,spec,techRef,files,transforms)
+        val nextGraph = CircuitGraph.build(actual,spec,techRef,files,transforms,hierarchy)
         val change = incrementalFrom?.let { prior ->
             ensure(prior.project == project && prior.hash() == base && prior.domain == "vlsi",Code.CONFLICT) { "Graph parent changed" }
-            val old = CircuitGraph.build(circuit(prior),intent(prior),prior.technology,prior.artifacts.filterNot { it.name == "graph.ehg" },prior.transforms)
+            val old = CircuitGraph.build(circuit(prior),intent(prior),prior.technology,prior.artifacts.filterNot { it.name == "graph.ehg" },prior.transforms,this.hierarchy(prior))
             val priorGraph = prior.artifact("graph.ehg")
             // Full snapshots from older schema versions must be refreshed before using a sparse difference.
             val compatible = prior.transforms.singleOrNull { it.output == priorGraph.name }?.version == "2"
@@ -143,7 +169,19 @@ class VlsiDomain(
                 if (ok) emptyList() else listOf(Diagnostic("VIOLATION", summary.take(4096), Severity.ERROR)), listOf(proof) + extra,
                 measurements, summary.take(4096))
         }
-        val structure = stats.size == 6 && stats[0] == "stats" && stats[1].toIntOrNull() == actual.nets().size &&
+        val hierarchy = hierarchy(candidate)
+        val reopenedStructure = extracted.written.singleOrNull { it.name == "hierarchy.tsv" }
+        if ("hierarchy" in policy.required) {
+            val plan = candidate.artifacts.singleOrNull { it.name == "plan.tsv" }
+            val valid = spec.hierarchical && hierarchy != null && reopenedStructure != null &&
+                candidate.artifact("hierarchy.tsv").blob == reopenedStructure.blob &&
+                (plan == null || plan.blob == reopenedStructure.blob) && hierarchy.flatten() == actual
+            local("hierarchy",valid,if (valid) "Verified ${hierarchy!!.uses.size} instances, ${hierarchy.leaves.size} definitions and all local bindings"
+                else "Reopened hierarchy, source plan or flattened connectivity differs",
+                reopenedStructure ?: extracted.file("stats.tsv"),engine="electric",version="9.08")
+        }
+        val structure = (spec.hierarchical == (reopenedStructure != null)) &&
+            (spec.hierarchical == ("hierarchy" in policy.required)) && stats.size == 6 && stats[0] == "stats" && stats[1].toIntOrNull() == actual.nets().size &&
             stats[4].toIntOrNull() == actual.ports.size && stats[5].toIntOrNull() == actual.devices.size &&
             actual.name == spec.name && actual.ports == gate.interfacePorts() &&
             candidate.artifact("switches.v").blob.hash == sha256(Verilog.switches(actual, gate)) &&

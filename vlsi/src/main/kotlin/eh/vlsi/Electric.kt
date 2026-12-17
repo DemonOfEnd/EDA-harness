@@ -26,19 +26,20 @@ class Electric(
 
     override fun capabilities(): Capabilities {
         val valid = pinned()
-        return Capabilities("electric", version, valid, setOf("vlsi"), setOf("circuit", "schematic", "layout"),
-            setOf("create", "read", "layout", "layout-check"), setOf("jelib","gdsii-rectangles"), setOf("jelib", "spice", "gdsii"),
-            setOf("schematic-drc","layout-drc","ncc","gds-roundtrip"),
+        return Capabilities("electric", version, valid, setOf("vlsi"), setOf("circuit", "schematic", "hierarchy", "layout"),
+            setOf("create", "hierarchy", "read", "layout", "layout-check"), setOf("jelib","gdsii-rectangles"), setOf("jelib", "spice", "gdsii"),
+            setOf("schematic-drc","layout-drc","ncc","gds-roundtrip","hierarchy"),
             resources, setOf("JVM17"), Isolation.DEDICATED_JVM, if (valid) null else "Missing or unpinned Electric JAR")
     }
 
     override fun execute(operation: String, arguments: JsonObject, artifacts: ArtifactPort): JsonObject {
-        ensure(operation in setOf("create", "read", "layout", "layout-check") && arguments.isEmpty()) { "Invalid Electric operation" }
+        ensure(operation in setOf("create", "hierarchy", "read", "layout", "layout-check") && arguments.isEmpty()) { "Invalid Electric operation" }
         ensure(pinned(), Code.UNSUPPORTED) { "Electric JAR missing or hash mismatch" }
         return workspace.transient { dir ->
             artifacts.checkCancelled()
             val inputs = when (operation) {
                 "create" -> listOf("circuit.tsv")
+                "hierarchy" -> listOf("plan.tsv")
                 "read" -> listOf("design.jelib")
                 "layout" -> listOf("extracted.tsv")
                 else -> listOf("design.jelib","layout.jelib","layout.gds")
@@ -69,7 +70,7 @@ class Electric(
                     Code.ENGINE_ERROR) { "Invalid Electric output $filename" }
                 artifacts.write(filename, Files.readAllBytes(file), type, ir)
             }
-            if (operation == "create") output("design.jelib", "application/vnd.electric.jelib", "schematic")
+            if (operation == "create" || operation == "hierarchy") output("design.jelib", "application/vnd.electric.jelib", "schematic")
             else if (operation == "layout") {
                 output("layout.jelib", "application/vnd.electric.jelib", "layout")
                 output("layout.gds", "application/vnd.gdsii", "layout")
@@ -84,6 +85,8 @@ class Electric(
             } else {
                 ensure("Library Read found 0 errors, 0 warnings!" in result.log, Code.ENGINE_ERROR) { "Electric reported import problems" }
                 output("extracted.tsv", "text/tab-separated-values", "circuit")
+                if (Files.exists(dir.resolve("hierarchy.tsv"),LinkOption.NOFOLLOW_LINKS))
+                    output("hierarchy.tsv","text/tab-separated-values","hierarchy")
                 output("stats.tsv", "text/tab-separated-values", "evidence")
                 output("drc.tsv", "text/tab-separated-values", "evidence")
                 output("design.spi", "text/plain", "spice")

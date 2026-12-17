@@ -124,6 +124,7 @@ final class LayoutIO {
 
     private Cell open(Path path, String name) throws IOException {
         var lib = LibraryFiles.readLibrary(prefs,path.toAbsolutePath().toUri().toURL(),name,FileType.JELIB,true);
+        if (name.equals("design")) return HierarchyIO.top(lib);
         if (lib == null || lib.getNumCells() != 1) throw new IOException("Expected one " + name + " cell");
         return lib.getCells().next();
     }

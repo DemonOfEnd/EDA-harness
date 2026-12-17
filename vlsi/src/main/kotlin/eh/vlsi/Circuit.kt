@@ -113,7 +113,8 @@ data class Intent(
     val name: String, val gate: Gate,
     val nWidth: Int = 3, val pWidth: Int = 6, val length: Int = 2,
     val topology: Topology = Topology.STATIC,
-    val schema: Int = SCHEMA
+    val schema: Int = SCHEMA,
+    val hierarchical: Boolean = false
 ) {
     init {
         signal(name)
@@ -122,7 +123,7 @@ data class Intent(
             "Alternative topologies apply to XOR, XNOR and adder cells"
         }
     }
-    fun build(): Circuit = CmosBuilder(this).build()
+    fun build(): Circuit = if (hierarchical) Hierarchy.from(this).flatten() else CmosBuilder(this).build()
 }
 
 /** Pull networks have explicit intermediate nets. Source points toward the corresponding rail. */

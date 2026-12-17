@@ -31,18 +31,19 @@ public final class Worker {
                 case "version" -> { /* The version file is also the completion marker. */ }
                 case "layout" -> new LayoutIO().create();
                 case "layout-check" -> new LayoutIO().check();
-                case "create" -> {
+                case "create", "hierarchy" -> {
                     var lib = Library.newInst("design", url);
-                    new SchematicIO().create(lib, Path.of("circuit.tsv"));
+                    if (args[0].equals("hierarchy")) HierarchyIO.create(lib,Path.of("plan.tsv"));
+                    else new SchematicIO().create(lib, Path.of("circuit.tsv"));
                     if (Output.saveJelib(null, lib) || !Files.isRegularFile(LIBRARY))
                         throw new IOException("JELIB save failed");
                 }
                 case "read" -> {
                     JelibGuard.validate(LIBRARY);
                     var lib = LibraryFiles.readLibrary(EditingPreferences.getInstance(), url, "design", FileType.JELIB, true);
-                    if (lib == null || lib.getNumCells() != 1) throw new IOException("Expected exactly one cell");
-                    var cell = lib.getCells().next();
-                    SchematicIO.extract(cell, Path.of("extracted.tsv"));
+                    var cell = HierarchyIO.top(lib);
+                    if (lib.getNumCells() == 1) SchematicIO.extract(cell, Path.of("extracted.tsv"));
+                    else HierarchyIO.extract(lib,cell);
                     SchematicIO.check(cell);
                     SchematicIO.spice(cell);
                 }

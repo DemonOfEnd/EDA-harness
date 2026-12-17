@@ -98,7 +98,7 @@ data class ConstraintsIR(val requiredOutputs: List<String>, val expectedRows: Li
 
 object CircuitGraph {
     fun build(circuit: Circuit, spec: Intent, technology: Technology, files: List<Artifact>,
-              transforms: List<Transformation>): Graph {
+              transforms: List<Transformation>, hierarchy: Hierarchy?): Graph {
         val vertices = mutableListOf<Vertex>()
         val edges = linkedSetOf<Edge>()
         fun vertex(id: String, kind: String, label: String, vararg attrs: Pair<String, String>) {
@@ -120,10 +120,34 @@ object CircuitGraph {
             if (type == Port.OUT) link("net/$name", "signal", "port/$name")
             else link("port/$name", "signal", "net/$name")
         }
+        val owners = mutableMapOf<String,String>()
+        if (hierarchy != null) {
+            val defs = hierarchy.leaves.associateBy { it.name }
+            for (leaf in hierarchy.leaves) {
+                val id = "cell/${leaf.name}"
+                vertex(id,"subcell",leaf.name,"devices" to leaf.devices.size.toString())
+                link(id,"uses","tech")
+                link(id,"definedIn","file/hierarchy.tsv")
+            }
+            for (u in hierarchy.uses) {
+                val parent = "instance/${u.id}"
+                vertex(parent,"cell-instance",u.id,"cell" to u.prototype)
+                link("top","contains",parent)
+                link(parent,"instanceOf","cell/${u.prototype}")
+                val leaf = defs.getValue(u.prototype)
+                for (m in leaf.devices) owners[u.device(m.id)] = parent
+                for ((pin,net) in u.pins) {
+                    val terminal = "$parent/$pin"
+                    vertex(terminal,"cell-port",pin,"direction" to leaf.ports.getValue(pin).name)
+                    link(parent,"contains",terminal)
+                    link(terminal,"connects","net/$net")
+                }
+            }
+        }
         for (m in circuit.devices) {
             val device = "device/${m.id}"
             vertex(device, "instance", m.id, "primitive" to "${m.type}MOS")
-            link("top", "contains", device)
+            link(owners[m.id] ?: "top", "contains", device)
             link(device, "uses", "tech")
             for ((terminal, net) in mapOf("gate" to m.gate, "source" to m.source, "drain" to m.drain)) {
                 val id = "$device/$terminal"

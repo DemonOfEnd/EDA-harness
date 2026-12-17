@@ -107,7 +107,7 @@ internal class ContextCompiler(private val repo: Repository) {
             sections["subgraph"] = json(walk)
         }
         if (pub != null) {
-            val groups = listOf("cell","module","subcell","port")
+            val groups = listOf("cell","module","subcell","cell-instance","port")
             val hierarchy = groups.flatMap { repo.graph.list(project,pub.sequence,it,limit=quantity+1) }
             sections["hierarchy"] = buildJsonObject {
                 put("entities",json(hierarchy.take(quantity)))
