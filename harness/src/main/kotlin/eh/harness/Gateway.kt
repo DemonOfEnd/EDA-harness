@@ -41,6 +41,12 @@ fun proofSummary(ev: Evidence) = buildJsonObject {
 class Gateway(val repo: Repository, val runner: ProcessRunner, val options: Options) : AutoCloseable {
     @Volatile var clientCapabilities = buildJsonObject {}
     private val governor = runner.governor
+    private val thermal = ThermalTools(this)
+    private fun verifier(domainName: String, token: Cancellation): Verifier = when (domainName) {
+        "thermal" -> thermal.domain(token)
+        "vlsi" -> domain(token)
+        else -> fail(Code.UNSUPPORTED,"Unsupported verification domain")
+    }
     private fun domain(token: Cancellation) = VlsiDomain(repo, runner, options.electric, token)
     private fun budget() = Cancellation(governor.limits.taskSeconds)
 
@@ -49,58 +55,67 @@ class Gateway(val repo: Repository, val runner: ProcessRunner, val options: Opti
         val key = a.string("idempotencyKey")
         val base = a.opt("base")
         val mode = a.mode()
-        val vlsi = domain(token)
         val layout = a["layout"]?.jsonPrimitive?.boolean
         val hash = Canonical.hash(listOf(name, Canonical.render(a)))
         val pub = if (name == "revision_restore") {
-            repo.restore(project, a.string("base"), a.string("checkpoint"), key, mode, vlsi, beforePublish)
-        } else repo.mutate(project, base, key, hash, mode, vlsi, beforePublish) { prior ->
-            when (name) {
-                "design_create" -> {
-                    val spec = Intent(a.string("name"), Gate.valueOf(a.string("gate")), a.int("nWidth",3), a.int("pWidth",6),
-                        a.int("length",2), a.opt("topology")?.let(Topology::valueOf) ?: Topology.STATIC)
-                    vlsi.create(project, base, spec, layout = layout == true)
-                }
-                "design_import" -> {
-                    val bytes = repo.workspace.importBytes(a.string("file"), 4 * 1024 * 1024)
-                    ensure(sha256(bytes) == a.string("sha256"), Code.INTEGRITY) { "Imported JELIB hash changed" }
-                    ensure(("gdsFile" in a) == ("gdsSha256" in a) && (layout != false || "gdsFile" !in a)) {
-                        "GDSII attachment requires a filename and SHA-256 with layout enabled"
+            val kind = repo.revision(project,a.string("base")).domain
+            repo.restore(project, a.string("base"), a.string("checkpoint"), key, mode, verifier(kind,token), beforePublish)
+        } else if (name in setOf("thermal_create","thermal_patch")) {
+            val engine = thermal.domain(token)
+            repo.mutate(project,base,key,hash,mode,engine,beforePublish) { prior ->
+                thermal.candidate(name,a,prior,engine)
+            }
+        } else {
+            val vlsi = domain(token)
+            repo.mutate(project,base,key,hash,mode,vlsi,beforePublish) { prior ->
+                ensure(prior == null || prior.domain == "vlsi",Code.CONFLICT) { "Expected a VLSI project" }
+                when (name) {
+                    "design_create" -> {
+                        val spec = Intent(a.string("name"), Gate.valueOf(a.string("gate")), a.int("nWidth",3), a.int("pWidth",6),
+                            a.int("length",2), a.opt("topology")?.let(Topology::valueOf) ?: Topology.STATIC)
+                        vlsi.create(project, base, spec, layout = layout == true)
                     }
-                    val gds = a.opt("gdsFile")?.let { file ->
-                        repo.workspace.importBytes(file,4 * 1024 * 1024).also {
-                            ensure(sha256(it) == a.string("gdsSha256"),Code.INTEGRITY) { "Imported GDSII hash changed" }
+                    "design_import" -> {
+                        val bytes = repo.workspace.importBytes(a.string("file"), 4 * 1024 * 1024)
+                        ensure(sha256(bytes) == a.string("sha256"), Code.INTEGRITY) { "Imported JELIB hash changed" }
+                        ensure(("gdsFile" in a) == ("gdsSha256" in a) && (layout != false || "gdsFile" !in a)) {
+                            "GDSII attachment requires a filename and SHA-256 with layout enabled"
                         }
+                        val gds = a.opt("gdsFile")?.let { file ->
+                            repo.workspace.importBytes(file,4 * 1024 * 1024).also {
+                                ensure(sha256(it) == a.string("gdsSha256"),Code.INTEGRITY) { "Imported GDSII hash changed" }
+                            }
+                        }
+                        vlsi.importNative(project, base, Gate.valueOf(a.string("gate")), bytes,layout == true,gds)
                     }
-                    vlsi.importNative(project, base, Gate.valueOf(a.string("gate")), bytes,layout == true,gds)
+                    "design_patch" -> {
+                        val input = prior ?: fail(Code.CONFLICT, "Need a base revision")
+                        val old = vlsi.intent(input)
+                        val spec = old.copy(nWidth = a.int("nWidth", old.nWidth), pWidth = a.int("pWidth", old.pWidth),
+                            length = a.int("length", old.length), topology = a.opt("topology")?.let(Topology::valueOf) ?: old.topology)
+                        val previous = vlsi.circuit(input)
+                        val original = if (old.topology == spec.topology) previous else {
+                            ensure(previous == old.build(), Code.POLICY) { "Cannot discard custom devices in a topology change" }
+                            spec.build()
+                        }
+                        val edits = a["edits"]?.jsonArray?.map { it.jsonObject }.orEmpty()
+                        val byId = edits.associateBy { it.string("id") }
+                        ensure(byId.size == edits.size && byId.keys.all { id -> original.devices.any { it.id == id } }) {
+                            "Duplicate or unknown instance"
+                        }
+                        val patched = original.copy(devices = original.devices.map { m ->
+                            val e = byId[m.id] ?: buildJsonObject {}
+                            val width = a.int(if (m.type == Polarity.N) "nWidth" else "pWidth", m.width)
+                            m.copy(width = e.int("width", width), length = e.int("length", a.int("length", m.length)),
+                                gate = e.opt("gate") ?: m.gate, source = e.opt("source") ?: m.source, drain = e.opt("drain") ?: m.drain)
+                        })
+                        val hadLayout = input.artifacts.any { it.name == "layout.jelib" }
+                        ensure(layout != false || !hadLayout, Code.POLICY) { "Cannot silently drop an attached layout" }
+                        ensure(patched != previous || (layout == true && !hadLayout)) { "Patch makes no change" }
+                        vlsi.create(project, base, spec, patched,layout ?: hadLayout,incrementalFrom = input)
+                    }
+                    else -> fail(Code.INVALID_INPUT, "Unknown mutation")
                 }
-                "design_patch" -> {
-                    val input = prior ?: fail(Code.CONFLICT, "Need a base revision")
-                    val old = vlsi.intent(input)
-                    val spec = old.copy(nWidth = a.int("nWidth", old.nWidth), pWidth = a.int("pWidth", old.pWidth),
-                        length = a.int("length", old.length), topology = a.opt("topology")?.let(Topology::valueOf) ?: old.topology)
-                    val previous = vlsi.circuit(input)
-                    val original = if (old.topology == spec.topology) previous else {
-                        ensure(previous == old.build(), Code.POLICY) { "Cannot discard custom devices in a topology change" }
-                        spec.build()
-                    }
-                    val edits = a["edits"]?.jsonArray?.map { it.jsonObject }.orEmpty()
-                    val byId = edits.associateBy { it.string("id") }
-                    ensure(byId.size == edits.size && byId.keys.all { id -> original.devices.any { it.id == id } }) {
-                        "Duplicate or unknown instance"
-                    }
-                    val patched = original.copy(devices = original.devices.map { m ->
-                        val e = byId[m.id] ?: buildJsonObject {}
-                        val width = a.int(if (m.type == Polarity.N) "nWidth" else "pWidth", m.width)
-                        m.copy(width = e.int("width", width), length = e.int("length", a.int("length", m.length)),
-                            gate = e.opt("gate") ?: m.gate, source = e.opt("source") ?: m.source, drain = e.opt("drain") ?: m.drain)
-                    })
-                    val hadLayout = input.artifacts.any { it.name == "layout.jelib" }
-                    ensure(layout != false || !hadLayout, Code.POLICY) { "Cannot silently drop an attached layout" }
-                    ensure(patched != previous || (layout == true && !hadLayout)) { "Patch makes no change" }
-                    vlsi.create(project, base, spec, patched,layout ?: hadLayout,incrementalFrom = input)
-                }
-                else -> fail(Code.INVALID_INPUT, "Unknown mutation")
             }
         }
         return buildJsonObject {
@@ -142,12 +157,14 @@ class Gateway(val repo: Repository, val runner: ProcessRunner, val options: Opti
 
     private fun inspect(a: JsonObject): JsonElement {
         val rev = repo.revision(a.string("project"), a.opt("revision"))
+        if (rev.domain == "thermal") return thermal.inspect(rev,a,budget())
         val vlsi = domain(budget())
         val circuit = vlsi.circuit(rev)
         val offset = a.int("offset", 0)
         val limit = a.int("limit", 12)
         return buildJsonObject {
             put("revision", rev.hash())
+            put("domain",rev.domain)
             put("intent", json(vlsi.intent(rev)))
             put("ports", json(circuit.ports))
             put("nets", circuit.nets().size)
@@ -181,12 +198,15 @@ class Gateway(val repo: Repository, val runner: ProcessRunner, val options: Opti
     fun verify(a: JsonObject, simulate: Boolean, token: Cancellation = budget()): JsonElement {
         val p = a.string("project")
         val revision = repo.publication(p, a.opt("revision")).revision
+        val kind = repo.revision(p,revision).domain
+        if (simulate && "analysis" in a) ensure((kind == "thermal") == (a.string("analysis") == "STEADY_STATE"),
+            Code.UNSUPPORTED) { "Analysis is incompatible with the project domain" }
         val mode = when {
             !simulate -> a.mode()
             a.opt("analysis") == "TRANSIENT" -> Mode.RESEARCH
             else -> Mode.STANDARD
         }
-        return proofSummary(repo.check(p, revision, mode, domain(token)))
+        return proofSummary(repo.check(p, revision, mode, verifier(kind,token)))
     }
 
     private fun capabilities(): JsonObject = buildJsonObject {
@@ -195,7 +215,9 @@ class Gateway(val repo: Repository, val runner: ProcessRunner, val options: Opti
         put("limits", json(governor.limits))
         put("reserved", json(governor.reserved))
         put("strictOsIsolation", false)
-        put("electric", json(domain(budget()).electric.capabilities()))
+        val electric = domain(budget()).electric.capabilities()
+        put("electric", json(electric))
+        put("backends",json((thermal.providers + electric).sortedBy { it.id }))
         put("gates", json(Gate.entries.map { it.name }))
         put("samplingAdvertised", "sampling" in clientCapabilities)
         put("decisionProtocol", "explicit-resume")
@@ -228,7 +250,7 @@ class Gateway(val repo: Repository, val runner: ProcessRunner, val options: Opti
                 "operation" to textField(options = listOf("history","list","counts","impact","path","cycle","subgraph","changes")),
                 "since" to digest, "kind" to identifier, "after" to entityId, "start" to entityId, "destination" to entityId,
                 "relation" to identifier, "depth" to numberField(0,64), "limit" to numberField(1,100)), action = ::query),
-        Tool("design_inspect", "Read ports and a bounded page of the reopened native circuit.", emptyList(),
+        Tool("design_inspect", "Read a bounded page of native circuit devices or thermal nodes with computed temperatures.", emptyList(),
             optionalRevision + mapOf("offset" to numberField(0,1000000), "limit" to numberField(1,100)), action = ::inspect),
         Tool("design_create", "Generate and verify one native CMOS cell. Supply base when replacing an existing head.",
             listOf("name","gate","idempotencyKey"), change + layoutField + parameters + mapOf("name" to designName, "gate" to enumField<Gate>()),
@@ -255,8 +277,8 @@ class Gateway(val repo: Repository, val runner: ProcessRunner, val options: Opti
             mapOf("first" to digest,"second" to digest)) { a -> json(repo.compare(a.string("project"), a.string("first"), a.string("second"))) },
         Tool("verify", "Run the specified policy against an immutable revision. Check accepted and individual statuses.",
             emptyList(), optionalRevision + mapOf("mode" to enumField<Mode>()), true) { verify(it, false) },
-        Tool("simulate", "Run Icarus on the native network. TRANSIENT also measures ngspice delay and power at three educational corners.",
-            emptyList(), optionalRevision + mapOf("analysis" to textField(options = listOf("DIGITAL","TRANSIENT"))), true) { verify(it, true) },
+        Tool("simulate", "Run digital or transient verification for CMOS, or STEADY_STATE for a thermal network.",
+            emptyList(), optionalRevision + mapOf("analysis" to textField(options = listOf("DIGITAL","TRANSIENT","STEADY_STATE"))), true) { verify(it, true) },
         Tool("evidence_read", "Read a proof summary or a bounded byte range by project-scoped artifact hash.",
             listOf("hash"), mapOf("hash" to digest, "offset" to numberField(0, Int.MAX_VALUE),
                 "length" to numberField(1,65536), "format" to textField(options = listOf("utf8","base64","summary"))), action = ::readEvidence),
@@ -276,7 +298,7 @@ class Gateway(val repo: Repository, val runner: ProcessRunner, val options: Opti
             listOf("checkpoint","base","idempotencyKey"), change + mapOf("checkpoint" to identifier), true) {
             mutate("revision_restore", it)
         }
-    )
+    ) + thermal.tools { op, args -> mutate(op,args) }
 
     private val taskApi = TaskTools(this, primary) { ctx, op, args ->
         when (op) {

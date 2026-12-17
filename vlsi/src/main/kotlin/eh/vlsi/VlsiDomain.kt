@@ -60,7 +60,7 @@ class VlsiDomain(
         token.check()
         ensure(requested.name == intent.name && requested.ports == intent.gate.interfacePorts()) { "Incorrect interface" }
         val input = Artifact("circuit.tsv", cas.put(requested.tsv()), "text/tab-separated-values", "circuit", true)
-        val port = FilesPort(cas, token, listOf(input))
+        val port = FilesPort(cas, token, listOf(input),setOf("design.jelib"))
         electric.execute("create", buildJsonObject {}, port)
         val native = port.file("design.jelib")
         return compose(project, base, intent, input, native, read(native), false, layout, null, incrementalFrom)

@@ -5,7 +5,7 @@ import eh.kernel.*
 import eh.vlsi.*
 import kotlinx.serialization.json.*
 
-private val mutationOps = setOf("design_create", "design_patch", "design_import", "revision_restore")
+private val mutationOps = setOf("design_create", "design_patch", "design_import", "revision_restore","thermal_create","thermal_patch")
 private val checks = setOf("verify", "simulate")
 
 class TaskTools(

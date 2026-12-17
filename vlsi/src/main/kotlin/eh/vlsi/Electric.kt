@@ -98,20 +98,3 @@ class Electric(
         }
     }
 }
-
-class FilesPort(private val cas: Cas, private val token: Cancellation, inputs: List<Artifact> = emptyList()) : ArtifactPort {
-    private val byName = inputs.associateBy { it.name }.toMutableMap()
-    val written = mutableListOf<Artifact>()
-    override fun checkCancelled() = token.check()
-    fun file(name: String) = byName[name] ?: fail(Code.NOT_FOUND, "Missing input $name")
-    override fun read(name: String, maxBytes: Int) = cas.bytes(file(name).blob, maxBytes)
-    fun text(name: String) = cas.text(file(name).blob)
-    override fun write(name: String, bytes: ByteArray, mediaType: String, representation: String): Artifact {
-        checkCancelled()
-        ensure(name !in byName) { "Output would overwrite $name" }
-        val a = Artifact(name, cas.put(bytes), mediaType, representation, name == "design.jelib")
-        written += a
-        byName[name] = a
-        return a
-    }
-}

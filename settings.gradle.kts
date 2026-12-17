@@ -6,4 +6,4 @@ dependencyResolutionManagement {
     repositories { mavenCentral() }
 }
 rootProject.name = "engineering-harness"
-include("kernel", "storage", "execution", "electric-worker", "vlsi", "harness", "bench")
+include("kernel", "storage", "execution", "electric-worker", "vlsi", "harness", "bench", "thermal")

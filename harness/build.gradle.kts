@@ -8,6 +8,7 @@ dependencies {
     implementation(project(":storage"))
     implementation(project(":execution"))
     implementation(project(":vlsi"))
+    implementation(project(":thermal"))
     implementation("io.modelcontextprotocol.sdk:mcp:2.2.1")
     runtimeOnly("org.slf4j:slf4j-simple:2.0.17")
 }
