@@ -24,6 +24,41 @@ class RpcFramesTest {
         assertEquals(errors,replies)
     }
 
+    @Test fun requestsAreBoundedUntilTheReplyAndIdsKeepTheirType() {
+        val window = RequestWindow(2)
+        val accepted = RequestWindow.Admission.OK
+        assertEquals(accepted,window.admit(7L))
+        assertEquals(accepted,window.admit("7"))
+        assertEquals(RequestWindow.Admission.DUPLICATE,window.admit(7))
+        assertEquals(RequestWindow.Admission.BUSY,window.admit(9L))
+        window.complete(7)
+        assertEquals(RequestWindow.Admission.DUPLICATE,window.admit("7"))
+        assertEquals(accepted,window.admit(9L))
+        window.complete(null)
+        assertEquals(RequestWindow.Admission.BUSY,window.admit(8))
+        val messages = ByteArrayOutputStream()
+        val second = request.replace("\"id\":7","\"id\":8")
+        val third = request.replace("\"id\":7","\"id\":9")
+        val input = listOf(request,request,event,second,third).joinToString("\n",postfix="\n")
+        val allowed = RpcFrames(input.byteInputStream(),messages,RequestWindow(2)).use { it.readBytes().decodeToString() }
+        assertEquals("$request\n$event\n$second\n",allowed)
+        val errors = messages.toString(Charsets.UTF_8).trim().lines().map { Canonical.codec.parseToJsonElement(it).jsonObject }
+        assertEquals(2,errors.size)
+        assertEquals(JsonNull,errors[0]["id"])
+        assertEquals(JsonPrimitive(9),errors[1]["id"])
+        assertEquals(-32000,errors[1].getValue("error").jsonObject.getValue("code").jsonPrimitive.int)
+    }
+
+    @Test fun onlyRejectedEnqueuesMayRetry() {
+        for (reason in reactor.core.publisher.Sinks.EmitResult.entries) {
+            val failure = reactor.core.publisher.Sinks.EmissionException(reason)
+            val retry = reason == reactor.core.publisher.Sinks.EmitResult.FAIL_NON_SERIALIZED
+            assertEquals(retry,StdioDispatch.wasNotEnqueued(failure))
+            assertEquals(retry,StdioDispatch.wasNotEnqueued(RuntimeException(failure)))
+        }
+        assertFalse(StdioDispatch.wasNotEnqueued(java.io.IOException("peer closed")))
+    }
+
     @Test fun ambiguousRequestsNeverReachTheSdk() {
         val malformed = listOf(
             request.replace("\"unit\"", "\"unit\",\"pr\\u006fject\":\"second\""),

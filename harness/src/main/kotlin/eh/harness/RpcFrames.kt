@@ -16,7 +16,8 @@ import java.util.Objects
  * malformed UTF-8 before InputStreamReader can silently replace its bytes.
  * All accepted protocol messages go to the SDK unchanged.
  */
-internal class RpcFrames(input: InputStream, private val output: OutputStream) : InputStream() {
+internal class RpcFrames(input: InputStream, private val output: OutputStream,
+                         private val window: RequestWindow = RequestWindow(32)) : InputStream() {
     private val source = BufferedInputStream(input)
     private val frame = ByteArray(MAX_FRAME + 2)
     private var cursor = 0
@@ -81,6 +82,14 @@ internal class RpcFrames(input: InputStream, private val output: OutputStream) :
             if (!method.isString || method.asString().isBlank() || method.asString().length > 256 ||
                 root.has("result") || root.has("error")) return reject(-32600, "Invalid Request", id)
             if (root.has("params") && !root.get("params").isObject) return reject(-32602, "Invalid params", id)
+            if (id != null) {
+                val key = if (id.isString) id.asString() else id.asLong()
+                when (window.admit(key)) {
+                    RequestWindow.Admission.OK -> Unit
+                    RequestWindow.Admission.DUPLICATE -> return reject(-32600,"Duplicate request identifier")
+                    RequestWindow.Admission.BUSY -> return reject(-32000,"Request window full",id)
+                }
+            }
         }
         return true
     }

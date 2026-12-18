@@ -9,7 +9,6 @@ import io.modelcontextprotocol.json.McpJsonDefaults
 import io.modelcontextprotocol.json.McpJsonMapper
 import io.modelcontextprotocol.server.McpServer
 import io.modelcontextprotocol.server.McpServerFeatures
-import io.modelcontextprotocol.server.transport.StdioServerTransportProvider
 import io.modelcontextprotocol.spec.McpSchema
 import kotlinx.serialization.json.*
 import java.io.FilterInputStream
@@ -70,9 +69,10 @@ class Options(args: Array<String>) {
 }
 
 /** SDK 2.2 validates before invoking a handler. Preserve that validation and add our error contract. */
-private class ErrorEnvelope(private val delegate: McpJsonMapper) : McpJsonMapper by delegate {
+private class ErrorEnvelope(private val delegate: McpJsonMapper, private val window: RequestWindow) : McpJsonMapper by delegate {
     override fun writeValueAsString(value: Any?): String {
         if (value is McpSchema.JSONRPCResponse) {
+            window.complete(value.id())
             val result = value.result() as? McpSchema.CallToolResult
             if (result?.isError() == true && result.structuredContent() == null) {
                 val validation = result.content().filterIsInstance<McpSchema.TextContent>()
@@ -92,7 +92,8 @@ private class ErrorEnvelope(private val delegate: McpJsonMapper) : McpJsonMapper
 private fun serve(gateway: Gateway, readOnly: Boolean, shutdown: CountDownLatch) {
     val output = System.out
     System.setOut(System.err)
-    val input = object : FilterInputStream(RpcFrames(System.`in`, output)) {
+    val window = RequestWindow(gateway.requestCapacity)
+    val input = object : FilterInputStream(RpcFrames(System.`in`, output, window)) {
         override fun read(b: ByteArray, off: Int, len: Int): Int {
             try {
                 return super.read(b, off, len).also { if (it == -1) shutdown.countDown() }
@@ -100,8 +101,8 @@ private fun serve(gateway: Gateway, readOnly: Boolean, shutdown: CountDownLatch)
         }
         override fun close() { shutdown.countDown(); super.close() }
     }
-    val mapper = ErrorEnvelope(McpJsonDefaults.getMapper())
-    val transport = StdioServerTransportProvider(mapper, input, output, RpcFrames.MAX_FRAME)
+    val mapper = ErrorEnvelope(McpJsonDefaults.getMapper(),window)
+    val transport = StdioDispatch(mapper, input, output, shutdown::countDown)
     val tools = gateway.tools.filterNot { readOnly && it.write }.map { definition ->
         val tool = McpSchema.Tool.builder(definition.name, mapper, definition.input.schema.toString())
             .description(definition.description)
@@ -139,7 +140,9 @@ private fun serve(gateway: Gateway, readOnly: Boolean, shutdown: CountDownLatch)
     val server = McpServer.sync(transport).serverInfo("engineering-harness", "0.1.0")
         .capabilities(McpSchema.ServerCapabilities.builder().tools(false).build())
         .requestTimeout(Duration.ofMinutes(5)).tools(tools).build()
-    try { shutdown.await() } finally { server.closeGracefully() }
+    try { shutdown.await() } finally {
+        try { server.closeGracefully() } finally { transport.stopProducer() }
+    }
 }
 
 fun main(args: Array<String>) {

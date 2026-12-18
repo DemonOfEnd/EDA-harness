@@ -40,6 +40,7 @@ fun proofSummary(ev: Evidence) = buildJsonObject {
 
 class Gateway(val repo: Repository, val runner: ProcessRunner, val options: Options) : AutoCloseable {
     @Volatile var clientCapabilities = buildJsonObject {}
+    internal val requestCapacity = (Runtime.getRuntime().maxMemory() / (16L * MIB)).coerceIn(4L,64L).toInt()
     private val governor = runner.governor
     private val thermal = ThermalTools(this)
     private fun verifier(domainName: String, token: Cancellation): Verifier = when (domainName) {
@@ -248,6 +249,7 @@ class Gateway(val repo: Repository, val runner: ProcessRunner, val options: Opti
         put("hardware", json(Hardware.discover(repo.workspace.root)))
         put("limits", json(governor.limits))
         put("reserved", json(governor.reserved))
+        put("maxInFlight", requestCapacity)
         put("strictOsIsolation", false)
         put("thermalWorkerEnabled",thermal.canDelegate)
         put("minimumPublishMode",options.minimumPublishMode.name)
