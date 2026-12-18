@@ -81,6 +81,7 @@ class Cas(private val workspace: Workspace, val quota: Long) {
         ensure(Files.isRegularFile(file, NOFOLLOW_LINKS) && Files.size(file) == blob.bytes, Code.INTEGRITY) {
             "Missing or truncated object ${blob.hash}"
         }
+        workspace.requireSingleLink(file)
         val digest = MessageDigest.getInstance("SHA-256")
         return DigestInputStream(Files.newInputStream(file, READ, NOFOLLOW_LINKS).buffered(), digest).use { input ->
             val result = consume(object : FilterInputStream(input) {
@@ -129,6 +130,7 @@ class Cas(private val workspace: Workspace, val quota: Long) {
                     for (file in entries) {
                         val hash = validHash(file.fileName.toString())
                         ensure(hash.startsWith(name) && Files.isRegularFile(file, NOFOLLOW_LINKS), Code.INTEGRITY) { "Invalid object" }
+                        workspace.requireSingleLink(file)
                         visitor(hash, file)
                     }
                 }

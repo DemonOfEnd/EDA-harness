@@ -344,6 +344,44 @@ class RepositoryTest {
         }
     }
 
+    @Test fun refusedWorkspaceReleasesLeaseAndRejectsAliases() {
+        val dir = root.resolve("state")
+        val sentinel = Files.writeString(root.resolve("sentinel"),"unchanged")
+        Workspace(dir).use { ws ->
+            if ("posix" in root.fileSystem.supportedFileAttributeViews()) {
+                assertEquals("rwx------",java.nio.file.attribute.PosixFilePermissions.toString(Files.getPosixFilePermissions(ws.root)))
+            }
+        }
+        Files.delete(dir.resolve("staging"))
+        Files.createFile(dir.resolve("staging"))
+        assertEquals(Code.POLICY,assertThrows(HarnessFailure::class.java) { Workspace(dir).close() }.code)
+        Files.delete(dir.resolve("staging"))
+        Workspace(dir).use { ws ->
+            if ("unix" in dir.fileSystem.supportedFileAttributeViews()) {
+                val alias = Files.createLink(ws.inbox.resolve("alias"),sentinel)
+                assertEquals(Code.POLICY,assertThrows(HarnessFailure::class.java) { ws.importBytes("alias",64) }.code)
+                Files.delete(alias)
+                val cas = Cas(ws,quota)
+                val blob = cas.put("content")
+                val ref = ws.objects.resolve(blob.hash.take(2)).resolve(blob.hash)
+                Files.createLink(root.resolve("additional"),ref)
+                assertEquals(Code.POLICY,assertThrows(HarnessFailure::class.java) { cas.verify(blob) }.code)
+                Files.delete(root.resolve("additional"))
+                cas.verify(blob)
+            }
+        }
+        if ("unix" in dir.fileSystem.supportedFileAttributeViews()) {
+            Files.delete(dir.resolve("owner.lock"))
+            for (file in listOf("owner.lock","harness.sqlite","harness.sqlite-wal","harness.sqlite-shm","harness.sqlite-journal")) {
+                val alias = Files.createLink(dir.resolve(file),sentinel)
+                assertEquals(Code.POLICY,assertThrows(HarnessFailure::class.java) { Repository(dir,quota,policies).close() }.code)
+                Files.delete(alias)
+                assertEquals("unchanged",Files.readString(sentinel))
+            }
+        }
+        Repository(dir,quota,policies).use { assertEquals(0L,it.open("recovered").sequence) }
+    }
+
     @Test fun quotaAndInterruptedStaging() {
         Workspace(root).use { ws ->
             val cas = Cas(ws, 20)

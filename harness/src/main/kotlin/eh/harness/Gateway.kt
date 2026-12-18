@@ -134,7 +134,22 @@ class Gateway(val repo: Repository, val runner: ProcessRunner, val options: Opti
         val operation = a.string("operation")
         val limit = a.int("limit", 30)
         if (operation == "provenance") return Provenance(repo).page(a)
-        ensure("proof" !in a && "report" !in a && "offset" !in a) { "proof, report and offset require provenance" }
+        val allowed = when (operation) {
+            "history" -> setOf("limit")
+            "counts" -> setOf("revision")
+            "changes" -> setOf("revision","since","limit")
+            "list" -> setOf("revision","kind","after","limit")
+            "cycle" -> setOf("revision","start","relation","limit")
+            "impact","subgraph" -> setOf("revision","start","relation","depth","limit")
+            "path" -> setOf("revision","start","destination","relation","depth","limit")
+            else -> fail(Code.INVALID_INPUT,"Unknown graph operation")
+        }
+        ensure(a.keys.all { it == "project" || it == "operation" || it in allowed }) {
+            "Unexpected fields for $operation. Allowed options are ${allowed.sorted()}"
+        }
+        if ("start" in allowed) a.string("start")
+        if (operation == "path") a.string("destination")
+        if (operation == "changes") a.string("since")
         if (operation == "history") return json(repo.history(p, limit))
         val seq = repo.publication(p, a.opt("revision")).sequence
         return when (operation) {
@@ -190,10 +205,18 @@ class Gateway(val repo: Repository, val runner: ProcessRunner, val options: Opti
         val project = a.string("project")
         val hash = a.string("hash")
         val ref = repo.reference(project, hash)
-        if (a.opt("format") == "summary") return proofSummary(repo.evidence(project, hash))
+        if (a.opt("format") == "summary") {
+            ensure("offset" !in a && "length" !in a) { "A proof summary does not accept a byte range" }
+            return proofSummary(repo.evidence(project, hash))
+        }
         val offset = a.int("offset", 0).toLong()
         val bytes = repo.cas.range(ref, offset, a.int("length", 4096))
         val base64 = a.opt("format") == "base64"
+        val content = if (base64) Base64.getEncoder().encodeToString(bytes) else try {
+            bytes.decodeToString(throwOnInvalidSequence = true)
+        } catch (_: java.nio.charset.CharacterCodingException) {
+            fail(Code.INVALID_INPUT, "Byte range is not valid UTF-8. Use base64 or choose UTF-8 boundaries")
+        }
         return buildJsonObject {
             put("hash", ref.hash)
             put("bytes", ref.bytes)
@@ -202,7 +225,7 @@ class Gateway(val repo: Repository, val runner: ProcessRunner, val options: Opti
             put("eof", offset + bytes.size == ref.bytes)
             put("untrusted", true)
             put("encoding", if (base64) "base64" else "utf-8")
-            put("content", if (base64) Base64.getEncoder().encodeToString(bytes) else bytes.decodeToString())
+            put("content", content)
         }
     }
 
@@ -258,7 +281,7 @@ class Gateway(val repo: Repository, val runner: ProcessRunner, val options: Opti
                 }
             }
         },
-        Tool("project_query", "Query entities and paths. Impact follows incoming edges. Use provenance with a revision, proof or experiment report and page via offset.",
+        Tool("project_query", "Query the graph. Use start for impact (incoming), cycle and subgraph, start and destination for path, since for changes. Choose one revision, proof or report for provenance and page via offset. History uses limit only.",
             listOf("operation"), optionalRevision + mapOf(
                 "operation" to textField(options = listOf("history","list","counts","impact","path","cycle","subgraph","changes","provenance")),
                 "proof" to digest, "report" to digest, "offset" to numberField(0,1000000),

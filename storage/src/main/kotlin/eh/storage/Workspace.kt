@@ -14,22 +14,45 @@ import java.nio.file.attribute.PosixFilePermissions
 class Workspace(directory: Path) : Closeable {
     val root: Path = directory.toAbsolutePath().normalize().let { path ->
         ensure(!Files.isSymbolicLink(path), Code.POLICY) { "Workspace root must not be a symlink" }
-        Files.createDirectories(path).toRealPath()
+        if ("posix" in path.fileSystem.supportedFileAttributeViews()) {
+            Files.createDirectories(path, PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")))
+        } else Files.createDirectories(path)
+        path.toRealPath()
     }
-    private val lease = FileChannel.open(inside("owner.lock"), CREATE, WRITE, NOFOLLOW_LINKS)
+    private val linkCounts = "unix" in root.fileSystem.supportedFileAttributeViews()
+    private val lease = FileChannel.open(stateFile("owner.lock"), CREATE, WRITE, NOFOLLOW_LINKS)
+    val objects: Path
+    val staging: Path
+    val scratch: Path
+    val inbox: Path
+    val outbox: Path
+
     init {
-        val lock = try { lease.tryLock() } catch (_: OverlappingFileLockException) { null }
-        if (lock == null) {
+        try {
+            val lock = try { lease.tryLock() } catch (_: OverlappingFileLockException) { null }
+            ensure(lock != null, Code.BUSY) { "Another process owns this workspace" }
+            objects = directory("objects")
+            staging = directory("staging")
+            scratch = directory("runs")
+            inbox = directory("imports")
+            outbox = directory("exports")
+        } catch (e: Throwable) {
             lease.close()
-            fail(Code.BUSY, "Another process owns this workspace")
+            throw e
         }
     }
 
-    val objects = directory("objects")
-    val staging = directory("staging")
-    val scratch = directory("runs")
-    val inbox = directory("imports")
-    val outbox = directory("exports")
+    internal fun requireSingleLink(file: Path) {
+        if (linkCounts) ensure((Files.getAttribute(file, "unix:nlink", NOFOLLOW_LINKS) as Number).toLong() == 1L,
+            Code.POLICY) { "Multiple hard links to a workspace file" }
+    }
+
+    internal fun stateFile(relative: String): Path = inside(relative).also { file ->
+        if (Files.exists(file, NOFOLLOW_LINKS)) {
+            ensure(Files.isRegularFile(file, NOFOLLOW_LINKS), Code.POLICY) { "Expected a normal state file" }
+            requireSingleLink(file)
+        }
+    }
 
     fun inside(relative: String): Path {
         ensure(relative.isNotBlank() && relative.length <= 384 && '\\' !in relative && ':' !in relative &&
@@ -60,6 +83,7 @@ class Workspace(directory: Path) : Closeable {
     fun importBytes(name: String, limit: Int): ByteArray {
         val path = inside("imports/${key(name)}")
         ensure(Files.isRegularFile(path, NOFOLLOW_LINKS), Code.NOT_FOUND) { "Missing import file" }
+        requireSingleLink(path)
         return Files.newInputStream(path, READ, NOFOLLOW_LINKS).use { input ->
             input.readNBytes(limit + 1).also {
                 ensure(it.size <= limit, Code.RESOURCE_LIMIT) { "Import too large" }

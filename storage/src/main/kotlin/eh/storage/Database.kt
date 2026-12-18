@@ -48,7 +48,6 @@ class Database(private val workspace: Workspace) : Closeable {
 
     init {
         Class.forName("org.sqlite.JDBC")
-        listOf("", "-wal", "-shm", "-journal").forEach { workspace.inside("harness.sqlite$it") }
         writer = open()
         try {
             ensure(writer.value("PRAGMA journal_mode=WAL") == "wal", Code.UNSUPPORTED) { "SQLite WAL unavailable" }
@@ -98,7 +97,8 @@ class Database(private val workspace: Workspace) : Closeable {
     }
 
     private fun open(): Connection {
-        val db = workspace.inside("harness.sqlite")
+        val db = workspace.stateFile("harness.sqlite")
+        listOf("-wal", "-shm", "-journal").forEach { workspace.stateFile("harness.sqlite$it") }
         return DriverManager.getConnection("jdbc:sqlite:${db.toUri().toASCIIString()}").apply {
             createStatement().use { s ->
                 s.execute("PRAGMA foreign_keys=ON")

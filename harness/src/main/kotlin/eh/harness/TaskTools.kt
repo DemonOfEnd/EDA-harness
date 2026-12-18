@@ -18,8 +18,16 @@ class TaskTools(
     private val queued = experiments.tools(::enqueue) + benchmarks.tools(::enqueue)
     private val operations = (catalogue + queued).filter { it.name in mutationOps + checks + setOf("optimize","experiment_run","benchmark_run") }
         .associateBy { it.name }
-    private val params = operations.values.flatMap { it.fieldMap.entries }.associate { it.key to it.value } -
-        setOf("project","idempotencyKey")
+    // A shared argument name may have different domain constraints. Preserve every variant
+    // for discovery, then validate the selected operation exactly before inserting a task.
+    private val params = operations.values.flatMap { it.fieldMap.entries }
+        .filterNot { it.key == "project" || it.key == "idempotencyKey" }
+        .groupBy({ it.key },{ it.value }).mapValues { (_, variants) ->
+            val distinct = variants.distinctBy { it.schema }
+            distinct.singleOrNull() ?: Field(buildJsonObject {
+                put("anyOf",JsonArray(distinct.map { it.schema }))
+            }) { value -> distinct.any { it.validate(value) } }
+        }
     private val runner = TaskEngine(gateway.repo, gateway.runner.governor, TaskHandler { ctx, name, input ->
         val arguments = buildJsonObject {
             put("project", ctx.project)
@@ -80,6 +88,7 @@ class TaskTools(
         Tool("task_status", "Read one task, or list recent tasks with progress, evidence and pending decisions.",
             emptyList(), mapOf("task" to digest, "limit" to numberField(1,20))) { a ->
             val project = a.string("project")
+            ensure("task" !in a || "limit" !in a) { "Limit applies only to task lists" }
             a.opt("task")?.let { json(runner.status(project,it)) } ?: json(runner.list(project,a.int("limit",5)))
         },
         Tool("task_cancel", "Cancel a queued or running task and signal its workers. Atomic publication cannot be interrupted.",

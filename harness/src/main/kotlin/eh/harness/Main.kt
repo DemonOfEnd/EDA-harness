@@ -92,7 +92,7 @@ private class ErrorEnvelope(private val delegate: McpJsonMapper) : McpJsonMapper
 private fun serve(gateway: Gateway, readOnly: Boolean, shutdown: CountDownLatch) {
     val output = System.out
     System.setOut(System.err)
-    val input = object : FilterInputStream(System.`in`) {
+    val input = object : FilterInputStream(RpcFrames(System.`in`, output)) {
         override fun read(b: ByteArray, off: Int, len: Int): Int {
             try {
                 return super.read(b, off, len).also { if (it == -1) shutdown.countDown() }
@@ -101,11 +101,11 @@ private fun serve(gateway: Gateway, readOnly: Boolean, shutdown: CountDownLatch)
         override fun close() { shutdown.countDown(); super.close() }
     }
     val mapper = ErrorEnvelope(McpJsonDefaults.getMapper())
-    val transport = StdioServerTransportProvider(mapper, input, output, 1024 * 1024)
+    val transport = StdioServerTransportProvider(mapper, input, output, RpcFrames.MAX_FRAME)
     val tools = gateway.tools.filterNot { readOnly && it.write }.map { definition ->
         val tool = McpSchema.Tool.builder(definition.name, mapper, definition.input.schema.toString())
             .description(definition.description)
-            .outputSchema(mapper, """{"type":"object","properties":{"ok":{"type":"boolean"},"data":{},"error":{"type":"object"}},"required":["ok"],"additionalProperties":false}""")
+            .outputSchema(mapper, outputSchema(definition.name).toString())
             .build()
         McpServerFeatures.SyncToolSpecification.Builder().tool(tool).callHandler { exchange, request ->
             val response = try {
