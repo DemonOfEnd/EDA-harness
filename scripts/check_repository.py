@@ -28,11 +28,29 @@ FORBIDDEN = [
     "docs/.serena/test.md", "scripts/.rtk/history.json", "docs/.codex/notes.md",
     "scripts/.pytest_cache/README.py", "scripts/.mypy_cache/state.json", "benchmarks/.hypothesis/generated.py",
     "scripts/__pypackages__/example.py", "scripts/.ruff_cache/version.json", "scripts/.direnv/start.sh",
+    "notes.tmp.md", "local.gradle.kts", "scripts/versions.local.json", "scripts/install-cache.json",
+    "scripts/.tmp/runner.py", "scripts/libexec/eqy.py", "scripts/electric-release/unpack.py",
+    "benchmarks/run.json", "benchmarks/pvt/metrics.json", "benchmarks/working/trace.v",
+    "benchmarks/outputs/dut.sv", "benchmarks/physical/routed.def", "benchmarks/physical/mapped.v",
+    "benchmarks/results/generated.py", "docs/.tmp/reference.md", "docs/backups/install.md",
+    "kernel/src/testing/eh/Unused.kt", "vlsi/src/main/java/somevendor/Electric.java",
+    "vlsi/src/test/resources/CACHE.json", "config/dev.json", "examples/download/test.sv",
+    "scripts/install.bak.py", "benchmarks/workbench.old.py", "scripts/eqy.py", "scripts/sby.py",
+    "docs/operations/notes.bak.md", "harness/src/main/kotlin/eh/harness/Task.old.kt",
+    "benchmarks/rtl/mapped.sv",
 ]
-ALLOWED = [WRAPPER, "gradlew", "gradlew.bat", "gradle/wrapper/gradle-wrapper.properties",
-           "gradle/verification-metadata.xml", "kernel/src/main/kotlin/eh/kernel/Model.kt",
-           "scripts/fetch.py", "docs/operations/install.md", "storage/gradle.lockfile",
-           "scripts/dependencies.json", "scripts/digital_tools.py", ".github/workflows/verification.yml"]
+ALLOWED = [
+    WRAPPER, "gradlew", "gradlew.bat", "gradle/wrapper/gradle-wrapper.properties",
+    "gradle/verification-metadata.xml", "kernel/src/main/kotlin/eh/kernel/Model.kt",
+    "scripts/fetch.py", "docs/operations/install.md", "storage/gradle.lockfile",
+    "scripts/dependencies.json", "scripts/digital_tools.py", ".github/workflows/verification.yml",
+    "README.md", "ARCHITECTURE.md", "CHANGELOG.md", "THIRD_PARTY_NOTICES.md",
+    "docs/adr/002-publication.md", "scripts/rail_faults_test.py", "benchmarks/rtl/t4.sv",
+    "benchmarks/physical/tutorial.lef", "electric-worker/src/main/java/eh/electric/Worker.java",
+    "storage/src/main/resources/schema.sql",
+    "thermal/src/main/resources/META-INF/services/eh.kernel.Backend",
+    "vlsi/src/test/kotlin/eh/vlsi/SatEvidenceTest.kt",
+]
 
 
 def git(*args: str, data: bytes = b"", codes: tuple[int, ...] = (0,)) -> bytes:
