@@ -15,7 +15,7 @@ class FormalTest {
         val project = Path.of(System.getProperty("harness.root"))
         Repository(root, 256L * MIB, VlsiPolicies).use { repo ->
             val limits = Limits(1, 768, 256, 8)
-            ProcessRunner(Governor(root, limits), Tools(listOf(project.resolve(".work/bin")))).use { runner ->
+            ProcessRunner(Governor(root, limits), testTools(project)).use { runner ->
                 val formal = Formal(repo, runner, Cancellation(240))
                 for (properties in listOf(false, true)) {
                     for (gate in listOf(Gate.INV, Gate.MUX2, Gate.FULL_ADDER, Gate.NAND2)) {

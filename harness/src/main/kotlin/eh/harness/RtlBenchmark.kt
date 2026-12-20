@@ -69,7 +69,7 @@ internal class RtlBenchmark(
                 fun report(outcome: Outcome, summary: String) = Check(name,outcome,"iverilog",version,config,
                     if (outcome == Outcome.PASS) emptyList() else listOf(Diagnostic("RTL_TRACE",summary,Severity.ERROR)),
                     files,if (outcome == Outcome.PASS) mapOf("samples" to Quantity(expected.size.toDouble(),"cycles")) else emptyMap(),summary)
-                val cc = runner.run(compiler,compile,dir,budget,ctx.token)
+                val cc = runner.run(compiler,compile,dir,budget.copy(processes=6),ctx.token)
                 files += Artifact("compile.log",cas.put(cc.log),"text/plain","evidence")
                 if (cc.exit != 0 || !Files.isRegularFile(dir.resolve("sim"),NOFOLLOW_LINKS)) {
                     return@transient report(Outcome.ERROR,"Icarus compilation failed")

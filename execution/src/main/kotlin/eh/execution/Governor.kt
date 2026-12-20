@@ -57,7 +57,7 @@ data class Limits(
             val cpu = maxOf(1, hw.processors / 2)
             val memory = min(hw.memoryMiB / 3, maxOf(hw.freeMemoryMiB / 2, hw.memoryMiB / 8))
             return Limits(cpu, memory.coerceIn(1, Int.MAX_VALUE.toLong()).toInt(),
-                (hw.diskMiB / 10).coerceIn(1, Int.MAX_VALUE.toLong()).toInt(), (cpu.toLong() * 4).coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
+                (hw.diskMiB / 10).coerceIn(1, Int.MAX_VALUE.toLong()).toInt(), (cpu.toLong() * 4).coerceIn(8, Int.MAX_VALUE.toLong()).toInt())
         }
     }
 }

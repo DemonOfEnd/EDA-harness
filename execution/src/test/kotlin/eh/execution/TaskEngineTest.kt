@@ -198,6 +198,15 @@ class TaskEngineTest {
         }
     }
 
+    @Test fun adaptiveProcessLimitFitsOneMultiProcessTool() {
+        val hardware = Hardware(1,6144,4096,102400,emptyList(),"none","test","generic")
+        val small = Limits.adaptive(hardware)
+        assertEquals(1,small.cpus)
+        assertEquals(8,small.processes)
+        assertEquals(1,small.copy(processes=1).processes)
+        assertEquals(32,Limits.adaptive(hardware.copy(processors=16)).processes)
+    }
+
     @Test fun reservationsAndLimits() {
         val gov = Governor(root, limits)
         assertThrows(HarnessFailure::class.java) { limits.copy(strictOsLimits = true) }
@@ -214,6 +223,24 @@ class TaskEngineTest {
         cancelled.cancel()
         assertThrows(HarnessFailure::class.java) { gov.reserve(Resources(1, 16, 1, 1), cancelled) {} }
         assertEquals(Usage(0,0,0,0), gov.reserved)
+    }
+
+    @Test fun versionProbeCountsItsLauncherAndChildren() {
+        val tools = Tools(listOf(Path.of(System.getProperty("java.home"),"bin")))
+        val cp = listOf(ProcessProbe::class.java,kotlin.Unit::class.java).joinToString(java.io.File.pathSeparator) {
+            Path.of(it.protectionDomain.codeSource.location.toURI()).toString()
+        }
+        val command = listOf("-Xmx48m","-cp",cp,ProcessProbe::class.java.name,"version")
+        val dir = Files.createDirectory(root.resolve("probe"))
+        for (limit in listOf(3,2)) {
+            val gov = Governor(root,limits.copy(processes=limit))
+            ProcessRunner(gov,tools).use { runner ->
+                fun probe() = runner.version("java",command,Cancellation(25),dir)
+                if (limit == 3) assertEquals("Probe 1.0",probe())
+                else assertEquals(Code.RESOURCE_LIMIT,assertThrows(HarnessFailure::class.java) { probe() }.code)
+                assertEquals(Usage(0,0,0,0),gov.reserved)
+            }
+        }
     }
 
     @Test fun timeoutsLogsAndSanitizedEnvironment() {
@@ -249,6 +276,18 @@ object ProcessProbe {
                 check(System.getenv("HOME") == Path.of("").toRealPath().toString())
                 println("clean")
             }
+            "version" -> {
+                val children = mutableListOf<Process>()
+                try {
+                    repeat(2) {
+                        children += ProcessBuilder(Path.of(System.getProperty("java.home"),"bin","java").toString(),
+                            "-Xmx32m","-cp",System.getProperty("java.class.path"),ProcessProbe::class.java.name,"resolver").start()
+                    }
+                    children.forEach { check(it.waitFor(15,TimeUnit.SECONDS) && it.exitValue() == 0) }
+                    println("Probe 1.0")
+                } finally { children.forEach { it.destroyForcibly() } }
+            }
+            "resolver" -> Thread.sleep(800)
             "tree" -> {
                 val child = ProcessBuilder(Path.of(System.getProperty("java.home"),"bin","java").toString(),
                     "-Xmx48m","-cp",System.getProperty("java.class.path"),ProcessProbe::class.java.name,"delay").start()

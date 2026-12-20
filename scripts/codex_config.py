@@ -31,7 +31,7 @@ def stanza(name, workspace, java_home, *, minimal=False, read_only=False, minimu
         raise ValueError("Choose a dedicated workspace directory")
     args = ["--workspace", str(workspace.resolve()), "--electric", str(ELECTRIC)]
     dirs = [Path(p).resolve(strict=True) for p in tool_dirs]
-    for folder in (ROOT / ".work/eda/bin", ROOT / ".work/bin"):
+    for folder in (ROOT / ".work/digital/bin", ROOT / ".work/eda/bin", ROOT / ".work/bin"):
         if folder.is_dir() and folder not in dirs:
             dirs.append(folder)
     for exe in ("iverilog", "vvp", "yosys", "yosys-smtbmc", "z3", "python3", "ngspice", "sta", "sby", "eqy", "openroad"):

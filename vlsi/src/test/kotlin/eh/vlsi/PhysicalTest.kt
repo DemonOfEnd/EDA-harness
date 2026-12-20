@@ -19,7 +19,7 @@ class PhysicalTest {
         val jar = project.resolve("vendor/electric/electric-9.08.1.jar")
         Repository(root,256L*MIB,VlsiPolicies).use { repo ->
             val limits = Limits(1,768,256,8)
-            ProcessRunner(Governor(root,limits),Tools(listOf(project.resolve(".work/bin")))).use { runner ->
+            ProcessRunner(Governor(root,limits),testTools(project)).use { runner ->
                 repo.open("demo")
                 val token = Cancellation(360)
                 val vlsi = VlsiDomain(repo,runner,jar,token)

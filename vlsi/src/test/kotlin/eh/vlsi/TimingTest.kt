@@ -27,7 +27,7 @@ class TimingTest {
         val project = Path.of(System.getProperty("harness.root"))
         Repository(root,256L*MIB,VlsiPolicies).use { repo ->
             val limits = Limits(1,768,256,8)
-            ProcessRunner(Governor(root,limits), Tools(listOf(project.resolve(".work/bin")))).use { runner ->
+            ProcessRunner(Governor(root,limits), testTools(project)).use { runner ->
                 val timing = Timing(repo,runner,Cancellation(240))
                 for (gate in listOf(Gate.INV,Gate.NAND2,Gate.MUX2,Gate.FULL_ADDER)) {
                     val check = timing.verify(Intent("test",gate).build(),gate)

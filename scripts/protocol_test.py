@@ -27,9 +27,10 @@ class Client:
         self.sequence = 0
         self.output = queue.Queue()
         self.stderr = (work / "client.stderr.log").open("ab")
+        extra = os.environ.get("EH_TEST_TOOL_DIRS", str(ROOT / ".work/bin"))
+        tool_args = [arg for folder in extra.split(os.pathsep) if folder for arg in ("--tool-dir", folder)]
         self.p = subprocess.Popen(
-            [str(executable), "--workspace", str(work), "--electric", str(ELECTRIC),
-             "--tool-dir", str(ROOT / ".work/bin"), *args], cwd=ROOT, stdin=subprocess.PIPE,
+            [str(executable), "--workspace", str(work), "--electric", str(ELECTRIC), *tool_args, *args], cwd=ROOT, stdin=subprocess.PIPE,
             stdout=subprocess.PIPE, stderr=self.stderr, text=True, encoding="utf-8", bufsize=1,
             env={**os.environ, "JAVA_OPTS": f"-Xmx512m -Djava.io.tmpdir={work} -Duser.home={work}"},
         )

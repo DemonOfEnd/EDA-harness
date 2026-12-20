@@ -37,7 +37,10 @@ class ProcessRunner(val governor: Governor, val tools: Tools) : AutoCloseable {
     fun version(name: String, args: List<String>, token: Cancellation, dir: Path): String {
         val path = tools.find(name) ?: return "unavailable"
         return versionCache.computeIfAbsent("$path/${Files.getLastModifiedTime(path).toMillis()}") {
-            val r = run(path, args, dir, Resources(memoryMiB = 96, diskMiB = 4, processes = 2), token)
+            // Packaged compiler launchers can run a shell and a path resolver even for -V.
+            // Account for these descendants before launch, within the operator's process limit.
+            val probe = Resources(memoryMiB = 96, diskMiB = 4, processes = minOf(6,governor.limits.processes))
+            val r = run(path, args, dir, probe, token)
             val line = r.log.lineSequence().map { it.trim() }.firstOrNull { it.isNotBlank() && it.any(Char::isDigit) }
             ensure(r.exit == 0 && line != null, Code.ENGINE_ERROR) { "Version probe failed for $name" }
             line!!.removePrefix("**").trim().take(200)
@@ -146,7 +149,7 @@ class ProcessRunner(val governor: Governor, val tools: Tools) : AutoCloseable {
                 sample(process.toHandle())
                 observed.forEach(::sample)
                 peak = maxOf(peak, observed.size + 1)
-                ensure(peak <= resources.processes, Code.RESOURCE_LIMIT) { "Process reservation exceeded" }
+                ensure(peak <= resources.processes, Code.RESOURCE_LIMIT) { "${executable.name} used $peak processes with ${resources.processes} reserved" }
                 if (now >= nextDiskCheck) {
                     peakDisk = maxOf(peakDisk,volume(real,resources.diskMiB * MIB))
                     nextDiskCheck = now + 250

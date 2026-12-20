@@ -34,7 +34,7 @@ class Digital(private val repo: Repository, private val runner: ProcessRunner, p
         val files = mutableListOf(file("switches.v", design, "switch-model"), file("tb.v", stimulus, "experiment"))
         Files.writeString(dir.resolve("switches.v"), design)
         Files.writeString(dir.resolve("tb.v"), stimulus)
-        val cc = runner.run(compiler, listOf("-g2012", "-s", "tb", "-o", "sim", "switches.v", "tb.v"), dir, job, token)
+        val cc = runner.run(compiler, listOf("-g2012", "-s", "tb", "-o", "sim", "switches.v", "tb.v"), dir, job.copy(processes=6), token)
         files += file("compile.log", cc.log)
         val config = buildJsonObject {
             put("runtime", runtimeVersion)
