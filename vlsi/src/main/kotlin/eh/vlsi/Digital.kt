@@ -40,6 +40,7 @@ class Digital(private val repo: Repository, private val runner: ProcessRunner, p
             put("runtime", runtimeVersion)
             put("language", "IEEE-1800-2012")
             put("level", "MOS switch")
+            put("trace", SwitchTrace.VERSION)
             put("vectors", 1 shl gate.inputs.size)
             put("timeoutSeconds", runner.governor.limits.processSeconds)
         }
@@ -50,13 +51,14 @@ class Digital(private val repo: Repository, private val runner: ProcessRunner, p
         val simulation = runner.run(runtime, listOf("-n", "sim"), dir, job, token)
         files += file("simulation.log", simulation.log)
         val vcd = dir.resolve("trace.vcd")
-        if (Files.isRegularFile(vcd) && Files.size(vcd) > 0) files += Artifact("trace.vcd", repo.cas.put(vcd), "text/plain", "waveform")
-        val lines = simulation.log.lines()
-        if (simulation.exit != 0 || lines.count { it == "EH_DONE" } != 1 || files.none { it.name == "trace.vcd" }) {
-            return@transient done(Outcome.ERROR, "Runtime failed, no complete trace or missing completion marker")
+        if (!Files.isRegularFile(vcd, LinkOption.NOFOLLOW_LINKS) || Files.size(vcd) !in 1..8*MIB) {
+            return@transient done(Outcome.ERROR, "Missing, empty or oversized switch waveform")
         }
-        val errors = checkRows(gate, lines)
-        if (errors == null) done(Outcome.ERROR, "Incomplete or malformed vector set")
+        val waveform = repo.cas.put(vcd)
+        files += Artifact("trace.vcd", waveform, "text/plain", "waveform")
+        if (simulation.exit != 0) return@transient done(Outcome.ERROR, "Switch simulation failed")
+        val errors = checkTrace(gate, simulation.log.lines(), repo.cas.text(waveform))
+        if (errors == null) done(Outcome.ERROR, "Incomplete switch simulation or VCD and sample log disagree")
         else if (errors.isNotEmpty()) done(Outcome.FAIL, errors.joinToString(", "))
         else done(Outcome.PASS, "Matched all ${gate.truth().size} input vectors on the extracted transistor network")
     }
@@ -102,6 +104,13 @@ class Digital(private val repo: Repository, private val runner: ProcessRunner, p
     }
 
     companion object {
+        internal fun checkTrace(gate: CellFunction, lines: List<String>, trace: String): List<String>? {
+            val events = lines.filter { it.startsWith("EH_") }
+            if (events.size != (1 shl gate.inputs.size) + 1 || events.last() != "EH_DONE") return null
+            val errors = checkRows(gate, events) ?: return null
+            return errors.takeIf { SwitchTrace.matches(gate, events, trace) }
+        }
+
         internal fun checkRows(gate: CellFunction, lines: List<String>): List<String>? {
             val actual = lines.filter { it.startsWith("EH_ROW") }
             if (actual.size != gate.truth().size) return null
