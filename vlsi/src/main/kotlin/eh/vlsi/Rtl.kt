@@ -34,9 +34,11 @@ data class RtlIR(
         return outputs.mapIndexed { i,name -> name to (branches[index].bits[i] == '1') }.toMap()
     }
 
-    fun verilog(): String = buildString {
+    fun verilog(checkDrives: Boolean = false): String = buildString {
         // Only fixed identifiers and validated word literals become Verilog tokens.
-        appendLine("module expected(input [${inputs.lastIndex}:0] i, output reg [${outputs.lastIndex}:0] o);")
+        val drive = if (checkDrives) ", output drive_fault" else ""
+        appendLine("module expected(input [${inputs.lastIndex}:0] i, output reg [${outputs.lastIndex}:0] o$drive);")
+        if (checkDrives) appendLine("  assign drive_fault = 1'b0;")
         appendLine("  always @* case(i)")
         for ((word,result) in branches) appendLine("    ${inputs.size}'d$word: o = ${outputs.size}'b$result;")
         appendLine("    default: o = ${outputs.size}'bx;")

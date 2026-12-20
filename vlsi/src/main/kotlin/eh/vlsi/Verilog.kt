@@ -40,40 +40,63 @@ object Verilog {
         appendLine("endmodule")
     }
 
-    /** Logical pull-up equations are derived from actual pMOS paths, never from the golden rows. */
+    const val MODEL = "static-cmos-rails-v2"
+
+    /** Directed static CMOS. A gate or output must have exactly one path polarity conducting.
+     * Intermediate nodes of series stacks can float when the stack is off. */
     fun extracted(circuit: Circuit, gate: CellFunction): String = buildString {
-        val names = signals(circuit, gate)
-        val pulls = circuit.devices.filter { it.type == Polarity.P }.groupBy { it.drain }
-        val visited = mutableSetOf<String>()
-        val visiting = mutableSetOf<String>()
+        ensure(circuit.ports == gate.interfacePorts()) { "Native exports do not implement the specified interface" }
+        val high = signals(circuit, gate)
+        val low = circuit.nets().withIndex().associate { it.value to "l${it.index}" }
+        val drivers = circuit.devices.groupBy { it.drain to it.type }
+        val visited = mutableSetOf<Pair<String, Polarity>>()
+        val visiting = mutableSetOf<Pair<String, Polarity>>()
+        val wires = sortedSetOf<String>()
         val assigns = mutableListOf<String>()
-        fun derive(net: String): String {
-            if (net == "VDD") return "1'b1"
-            if (net == "GND") return "1'b0"
-            val wire = names.getValue(net)
-            if (net in gate.inputs || net in visited) return wire
-            ensure(visiting.add(net), Code.UNSUPPORTED) { "Feedback is outside the combinational proof domain" }
-            val drivers = pulls[net] ?: fail(Code.UNSUPPORTED, "No complementary pull-up for $net")
-            val expression = drivers.joinToString(" | ") { "(~${derive(it.gate)} & ${derive(it.source)})" }
+
+        fun derive(net: String, rail: Polarity): String {
+            val pullUp = rail == Polarity.P
+            if (net == "VDD" || net == "GND") return if ((net == "VDD") == pullUp) "1'b1" else "1'b0"
+            if (net in gate.inputs) {
+                val input = high.getValue(net)
+                return if (pullUp) input else "(~$input)"
+            }
+            val key = net to rail
+            val wire = (if (pullUp) high else low).getValue(net)
+            if (key in visited) return wire
+            ensure(visiting.add(key), Code.UNSUPPORTED) { "Feedback is outside the combinational proof domain" }
+            val expression = drivers[key].orEmpty().joinToString(" | ") { m ->
+                val control = derive(m.gate, Polarity.P)
+                val enabled = if (pullUp) "~$control" else control
+                "($enabled & ${derive(m.source, rail)})"
+            }.ifEmpty { "1'b0" }
+            if (!pullUp || net !in gate.outputs) wires += wire
             assigns += "  assign $wire = $expression;"
-            visiting -= net
-            visited += net
+            visiting -= key
+            visited += key
             return wire
         }
-        gate.outputs.forEach { derive(it) }
-        appendLine("module actual(input [${gate.inputs.lastIndex}:0] i, output [${gate.outputs.lastIndex}:0] o);")
-        visited.sorted().filterNot { it in circuit.ports }.forEach { appendLine("  wire ${names.getValue(it)};") }
+
+        val observed = (gate.outputs + circuit.devices.map { it.gate }).toSortedSet() -
+            gate.inputs.toSet() - setOf("GND", "VDD")
+        val fault = observed.joinToString(" | ") { net ->
+            "(${derive(net, Polarity.P)} == ${derive(net, Polarity.N)})"
+        }
+        appendLine("module actual(input [${gate.inputs.lastIndex}:0] i, output [${gate.outputs.lastIndex}:0] o, output drive_fault);")
+        wires.forEach { appendLine("  wire $it;") }
         assigns.forEach(::appendLine)
+        appendLine("  assign drive_fault = $fault;")
         appendLine("endmodule")
     }
 
     fun golden(gate: CellFunction): String = RtlIR.from(gate).verilog()
 
     fun miter(gate: CellFunction, assertions: Boolean = false): String = buildString {
-        appendLine("module miter(input [${gate.inputs.lastIndex}:0] i, output mismatch);")
+        appendLine("module miter(input [${gate.inputs.lastIndex}:0] i, output drive_fault, logic_fault, mismatch);")
         appendLine("  wire [${gate.outputs.lastIndex}:0] a, b;")
-        appendLine("  actual left (.i(i), .o(a)); expected right (.i(i), .o(b));")
-        appendLine("  assign mismatch = |(a ^ b);")
+        appendLine("  actual left (.i(i), .o(a), .drive_fault(drive_fault)); expected right (.i(i), .o(b));")
+        appendLine("  assign logic_fault = |(a ^ b);")
+        appendLine("  assign mismatch = drive_fault | logic_fault;")
         if (assertions) appendLine("  always @* assert(!mismatch);")
         appendLine("endmodule")
     }

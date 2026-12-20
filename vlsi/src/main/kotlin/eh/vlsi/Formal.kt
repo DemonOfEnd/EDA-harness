@@ -6,6 +6,7 @@ import eh.storage.*
 import kotlinx.serialization.json.*
 import java.nio.file.Files
 import java.nio.file.Path
+import java.nio.file.LinkOption.NOFOLLOW_LINKS
 
 /** Fixed scripts and generated RTL only. No user-supplied Yosys, EQY or SBY commands. */
 class Formal(private val repo: Repository, private val runner: ProcessRunner, private val token: Cancellation) {
@@ -33,8 +34,9 @@ class Formal(private val repo: Repository, private val runner: ProcessRunner, pr
         return """
             module contract(input [${gate.inputs.lastIndex}:0] i);
               wire [${gate.outputs.lastIndex}:0] observed;
-              actual instance0(.i(i), .o(observed));
-              always @* assert(observed == ($rhs));
+              wire drive_fault;
+              actual instance0(.i(i), .o(observed), .drive_fault(drive_fault));
+              always @* assert(!drive_fault && observed == ($rhs));
             endmodule
         """.trimIndent() + "\n"
     }
@@ -68,10 +70,33 @@ class Formal(private val repo: Repository, private val runner: ProcessRunner, pr
         memory_map
         opt_clean
 
+        [collect dut]
+        group o drive_fault
+
         [strategy local]
         use sat
         depth 1
     """).trimIndent() + "\n"
+
+    /** No cut at o is allowed. Check the actual partition boundary, not just the requested grouping. */
+    private fun partition(output: Path, gate: CellFunction, files: MutableList<Artifact>): String? {
+        val dir = output.resolve("partitions")
+        if (!Files.isDirectory(dir, NOFOLLOW_LINKS)) return null
+        val path = Files.newDirectoryStream(dir, "*.json").use { it.singleOrNull() } ?: return null
+        if (!Files.isRegularFile(path, NOFOLLOW_LINKS) || Files.size(path) !in 1..131072) return null
+        val descriptor = repo.cas.put(path)
+        files += Artifact("eqy-partition.json", descriptor, "application/json", "evidence")
+        val doc = try { Canonical.codec.parseToJsonElement(repo.cas.text(descriptor)) as? JsonObject }
+            catch (_: IllegalArgumentException) { null } ?: return null
+        val part = doc["partition"] as? JsonObject ?: return null
+        val name = (part["name"] as? JsonPrimitive)?.content ?: return null
+        fun bits(width: Int) = JsonArray((0 until width).map { JsonPrimitive(it) })
+        if (name !in setOf("dut.drive_fault", "dut.o") || path.fileName.toString() != "$name.json" ||
+            part["inbits"] != buildJsonObject { put("i", bits(gate.inputs.size)) } ||
+            part["outbits"] != buildJsonObject { put("drive_fault", bits(1)); put("o", bits(gate.outputs.size)) } ||
+            part["crossbits"] != JsonObject(emptyMap())) return null
+        return name
+    }
 
     fun prove(c: Circuit, gate: CellFunction, assertions: Boolean): Check = repo.workspace.transient { dir ->
         val engine = if (assertions) "sby" else "eqy"
@@ -86,6 +111,7 @@ class Formal(private val repo: Repository, private val runner: ProcessRunner, pr
             put("method", if (assertions) "smtbmc-k-induction" else "partition-sat")
             put("depth", if (assertions) 2 else 1)
             put("contract", gate.contractId)
+            put("model", Verilog.MODEL)
             put("timeoutSeconds", runner.governor.limits.processSeconds)
         }
         val files = mutableListOf<Artifact>()
@@ -97,7 +123,7 @@ class Formal(private val repo: Repository, private val runner: ProcessRunner, pr
         if (assertions) source("proof.v", rtl + property(gate))
         else {
             source("actual.v", rtl.replaceFirst("module actual(", "module dut("))
-            source("expected.v", Verilog.golden(gate).replaceFirst("module expected(", "module dut("))
+            source("expected.v", RtlIR.from(gate).verilog(checkDrives = true).replaceFirst("module expected(", "module dut("))
         }
         val jobName = "verify.$engine"
         source(jobName, driver(assertions), "experiment")
@@ -113,21 +139,26 @@ class Formal(private val repo: Repository, private val runner: ProcessRunner, pr
             files += Artifact("counterexample$index.vcd", repo.cas.put(path), "text/plain", "waveform")
         }
         val marker = if (assertions && has("status")) Files.readString(output.resolve("status")).trim().substringBefore(' ') else null
+        val partition = if (assertions) null else partition(output, gate, files)
+        val completion = run.log.lineSequence().singleOrNull { "] DONE (" in it }
         val proven = if (assertions) marker == "PASS" && "returned pass for basecase" in run.log &&
             "returned pass for induction" in run.log && "successful proof by k-induction" in run.log
-        else "Successfully proved designs equivalent" in run.log && "Successfully proved equivalence of partition" in run.log
+        else partition != null && "Successfully proved designs equivalent" in run.log &&
+            run.log.lineSequence().count { it.endsWith("Successfully proved equivalence of partition $partition") } == 1
+        val refuted = if (assertions) marker == "FAIL" else partition != null &&
+            run.log.lineSequence().count { it.endsWith("Failed to prove equivalence of partition $partition") } == 1
         val status = when {
-            run.exit == 0 && has("PASS") && !has("FAIL") && proven && "DONE (PASS, rc=0)" in run.log &&
+            run.exit == 0 && has("PASS") && !has("FAIL") && proven && completion?.endsWith("DONE (PASS, rc=0)") == true &&
                 traces.isEmpty() -> Outcome.PASS
             run.exit == 2 && has("FAIL") && !has("PASS") && traces.isNotEmpty() &&
-                (!assertions || marker == "FAIL") && "DONE (FAIL, rc=2)" in run.log -> Outcome.FAIL
+                refuted && completion?.endsWith("DONE (FAIL, rc=2)") == true -> Outcome.FAIL
             else -> Outcome.ERROR
         }
         for (tag in listOf("PASS","FAIL","status")) if (has(tag)) {
             files += Artifact("$engine-$tag.txt", repo.cas.put(output.resolve(tag)), "text/plain", "evidence")
         }
         val message = when (status) {
-            Outcome.PASS -> if (assertions) "Proved the ${gate.name} output contract by induction" else "Proved equivalence for all output partitions"
+            Outcome.PASS -> if (assertions) "Proved the ${gate.name} output and drive contract by induction" else "Proved equivalence of the output and drive partition"
             Outcome.FAIL -> "Counterexample for ${gate.name} (see waveform)"
             else -> "Inconclusive $engine result or missing proof artifacts (exit ${run.exit})"
         }

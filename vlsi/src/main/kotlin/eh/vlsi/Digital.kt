@@ -74,28 +74,29 @@ class Digital(private val repo: Repository, private val runner: ProcessRunner, p
             memory_map
             opt_clean
             check -assert
-            sat -verify -prove mismatch 0 -show-inputs -show-outputs
+            sat -verify -prove mismatch 0 -show-inputs -show-outputs -dump_json witness.json
         """.trimIndent() + "\n"
         Files.writeString(dir.resolve("proof.v"), source)
         Files.writeString(dir.resolve("proof.ys"), script)
         val r = runner.run(yosys, listOf("-Q", "-T", "-s", "proof.ys"), dir, job, token)
-        val artifacts = listOf(file("proof.v", source, "rtl"),file("reference.v",oracle,"rtl"),
+        val artifacts = mutableListOf(file("proof.v", source, "rtl"),file("reference.v",oracle,"rtl"),
             file("proof.ys", script, "experiment"),file("yosys.log", r.log))
-        val success = r.log.lineSequence().count { "SAT proof finished - no model found: SUCCESS!" in it }
-        val status = when {
-            "SAT proof finished - model found: FAIL!" in r.log || "proof did fail" in r.log -> Outcome.FAIL
-            r.exit != 0 || success != 1 -> Outcome.ERROR
-            else -> Outcome.PASS
+        val witness = dir.resolve("witness.json")
+        val wave = when {
+            Files.notExists(witness, LinkOption.NOFOLLOW_LINKS) -> null
+            Files.isRegularFile(witness, LinkOption.NOFOLLOW_LINKS) && Files.size(witness) in 1..8192 -> {
+                val snapshot = repo.cas.put(witness)
+                artifacts += Artifact("witness.json", snapshot, "application/json", "waveform")
+                repo.cas.text(snapshot, 8192)
+            }
+            else -> ""
         }
-        val observation = when (status) {
-            Outcome.PASS -> "SAT proved all complementary pull-up equations equal to the specified Boolean functions"
-            Outcome.FAIL -> "SAT found a mismatching input"
-            else -> "No conclusive SAT proof"
-        }
+        val (status, observation) = SatEvidence.read(r.exit, r.log, wave, gate.inputs.size)
         Check("equivalence", status, "yosys", version, buildJsonObject {
             put("proof", "combinational-miter")
             put("inputs", gate.inputs.size)
-            put("abstraction", "2-state CMOS pull-up function, requires independent ERC and switch checks")
+            put("model", Verilog.MODEL)
+            put("abstraction", "2-state directed CMOS paths to VDD and GND, requires independent ERC and switch checks")
         }, if (status == Outcome.PASS) emptyList() else listOf(Diagnostic("YOSYS_SAT", observation, Severity.ERROR)),
             artifacts, observation = observation)
     }
