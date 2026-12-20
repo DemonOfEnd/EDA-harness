@@ -125,6 +125,15 @@ venv/
 .work/
 .engineering-harness/
 __pycache__/
+__pypackages__/
+.pytest_cache/
+.hypothesis/
+.mypy_cache/
+.ruff_cache/
+.serena/
+.rtk/
+.codex/
+.direnv/
 .idea/
 .vscode/
 build/

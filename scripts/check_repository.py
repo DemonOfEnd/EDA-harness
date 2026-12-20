@@ -21,10 +21,14 @@ FORBIDDEN = [
     "harness/src/test/resources/corpus.jelib", "output.vcd", "download.tar.gz", "cache/.lock",
     "scripts/vendor/eqy.py", "docs/dependencies/license.md", "benchmarks/cache/traces.json",
     "scripts/eda/tool.py", "examples/third_party/other.v", "docs/caches/agent.md", "benchmarks/bazel-bin/a.json",
+    "docs/.serena/test.md", "scripts/.rtk/history.json", "docs/.codex/notes.md",
+    "scripts/.pytest_cache/README.py", "scripts/.mypy_cache/state.json", "benchmarks/.hypothesis/generated.py",
+    "scripts/__pypackages__/example.py", "scripts/.ruff_cache/version.json", "scripts/.direnv/start.sh",
 ]
 ALLOWED = [WRAPPER, "gradlew", "gradlew.bat", "gradle/wrapper/gradle-wrapper.properties",
            "gradle/verification-metadata.xml", "kernel/src/main/kotlin/eh/kernel/Model.kt",
-           "scripts/fetch.py", "docs/operations/install.md", "storage/gradle.lockfile"]
+           "scripts/fetch.py", "docs/operations/install.md", "storage/gradle.lockfile",
+           "scripts/dependencies.json", "scripts/digital_tools.py", ".github/workflows/verification.yml"]
 
 
 def git(*args: str, data: bytes = b"", codes: tuple[int, ...] = (0,)) -> bytes:
