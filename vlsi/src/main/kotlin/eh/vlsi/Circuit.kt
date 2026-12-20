@@ -69,7 +69,7 @@ data class Circuit(val name: String, val ports: Map<String, Port>, val devices: 
 }
 
 @Serializable
-enum class Gate(val inputs: List<String>, val outputs: List<String> = listOf("Y")) {
+enum class Gate(override val inputs: List<String>, override val outputs: List<String> = listOf("Y")) : CellFunction {
     INV(listOf("A")), BUFFER(listOf("A")),
     NAND2(listOf("A", "B")), NOR2(listOf("A", "B")),
     AND2(listOf("A", "B")), OR2(listOf("A", "B")),
@@ -79,7 +79,7 @@ enum class Gate(val inputs: List<String>, val outputs: List<String> = listOf("Y"
     FULL_ADDER(listOf("A", "B", "CIN"), listOf("SUM", "COUT"));
 
     /** Oracle uses arithmetic and truth functions, independent of topology and workers. */
-    fun expected(index: Int): String {
+    override fun expected(index: Int): String {
         ensure(index in 0 until (1 shl inputs.size)) { "Input outside truth table" }
         val bits = inputs.indices.map { index shr (inputs.lastIndex - it) and 1 }
         val a = bits.first()
@@ -98,11 +98,6 @@ enum class Gate(val inputs: List<String>, val outputs: List<String> = listOf("Y"
             HALF_ADDER, FULL_ADDER -> return "${(a + b + s) % 2}${(a + b + s) / 2}"
         }.toString()
     }
-
-    fun interfacePorts() = inputs.associateWith { Port.IN } + outputs.associateWith { Port.OUT } +
-        mapOf("VDD" to Port.PWR, "GND" to Port.GND)
-
-    fun truth(): List<String> = (0 until (1 shl inputs.size)).map(::expected)
 }
 
 @Serializable
@@ -110,7 +105,7 @@ enum class Topology { STATIC, NAND, NOR }
 
 @Serializable
 data class Intent(
-    val name: String, val gate: Gate,
+    val name: String, val gate: CellFunction,
     val nWidth: Int = 3, val pWidth: Int = 6, val length: Int = 2,
     val topology: Topology = Topology.STATIC,
     val schema: Int = SCHEMA,
@@ -119,8 +114,8 @@ data class Intent(
     init {
         signal(name)
         ensure(schema == SCHEMA && nWidth in 1..10000 && pWidth in 1..10000 && length in 1..10000) { "Invalid design dimensions" }
-        ensure(topology == Topology.STATIC || gate in setOf(Gate.XOR2, Gate.XNOR2, Gate.HALF_ADDER, Gate.FULL_ADDER)) {
-            "Alternative topologies apply to XOR, XNOR and adder cells"
+        ensure(topology == Topology.STATIC || gate.supportsAlternatives) {
+            "Alternative topologies apply to function tables, XOR, XNOR and adder cells"
         }
     }
     fun build(): Circuit = if (hierarchical) Hierarchy.from(this).flatten() else CmosBuilder(this).build()
@@ -130,7 +125,11 @@ data class Intent(
 private class CmosBuilder(private val spec: Intent) {
     private val devices = mutableListOf<Mos>()
     private var fresh = 0
-    private fun net() = "T${fresh++}"
+    private val ports = spec.gate.interfacePorts()
+    private fun net(): String {
+        while ("T$fresh" in ports) fresh++
+        return "T${fresh++}"
+    }
     private var n = 0
     private var p = 0
     private fun nmos(g: String, source: String, drain: String) {
@@ -190,6 +189,15 @@ private class CmosBuilder(private val spec: Intent) {
     }
     fun build(): Circuit {
         when (spec.gate) {
+            is FunctionTable -> {
+                val mapping = TableSynthesis.map(spec.gate,spec.topology)
+                for ((kind,a,b,y) in mapping.steps) when (kind) {
+                    Gate.INV -> inv(a,y)
+                    Gate.NAND2 -> nand(a,b!!,y)
+                    Gate.NOR2 -> nor(a,b!!,y)
+                    else -> fail(Code.INTEGRITY,"Invalid mapping basis")
+                }
+            }
             Gate.INV -> inv("A", "Y")
             Gate.BUFFER -> inv(inv("A"), "Y")
             Gate.NAND2 -> nand("A", "B", "Y")

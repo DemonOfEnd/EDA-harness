@@ -79,7 +79,7 @@ class VlsiDomain(
         return compose(project,base,intent,input,native,read(native),false,layout,null,incrementalFrom,plan)
     }
 
-    fun importNative(project: String, base: String?, gate: Gate, bytes: ByteArray, layout: Boolean = false, gds: ByteArray? = null): Revision {
+    fun importNative(project: String, base: String?, gate: CellFunction, bytes: ByteArray, layout: Boolean = false, gds: ByteArray? = null): Revision {
         val native = Artifact("design.jelib", cas.put(bytes), "application/vnd.electric.jelib", "schematic", true)
         val extracted = read(native)
         val actual = Circuit.parse(extracted.text("extracted.tsv"))
@@ -118,6 +118,15 @@ class VlsiDomain(
         fun projection(input: List<String>, output: String, operation: String, loss: String) = Transformation(
             input, output, operation, "1", Fidelity.PROJECTION, listOf("scalar CMOS", "validated identifiers"), listOf(loss))
         val transforms = mutableListOf<Transformation>()
+        if (gate is FunctionTable && !imported && strategy != "EXPLICIT") {
+            val mapping = TableSynthesis.map(gate,spec.topology)
+            files += data("mapping.json",mapping,"logic")
+            transforms += Transformation(listOf("intent.json"),"mapping.json","cofactor-mapping","1",
+                Fidelity.SYNTHESIS,listOf("total two-state function"),listOf("discarded alternative orders"))
+            transforms += Transformation(listOf("mapping.json","intent.json",techFile.name),plan?.name ?: source.name,
+                "complementary-cmos","1",Fidelity.SYNTHESIS,listOf("mapped inverter and two-input gates"),
+                listOf("logical gates lowered to transistor channels"))
+        }
         if (plan != null) {
             files += plan
             transforms += projection(listOf(plan.name),source.name,"elaborate","module boundaries and instance bindings")
@@ -201,7 +210,7 @@ class VlsiDomain(
         fun local(name: String, ok: Boolean, summary: String, proof: Artifact, extra: List<Artifact> = emptyList(),
                   engine: String = "eh-cmos", version: String = "1", measurements: Map<String, Quantity> = emptyMap()) {
             checks += Check(name, if (ok) Outcome.PASS else Outcome.FAIL, engine, version,
-                buildJsonObject { put("cell", spec.name); put("gate", gate.name); if (engine == "electric") put("jar", ELECTRIC_SHA) },
+                buildJsonObject { put("cell", spec.name); put("gate", gate.contractId); if (engine == "electric") put("jar", ELECTRIC_SHA) },
                 if (ok) emptyList() else listOf(Diagnostic("VIOLATION", summary.take(4096), Severity.ERROR)), listOf(proof) + extra,
                 measurements, summary.take(4096))
         }
@@ -225,7 +234,13 @@ class VlsiDomain(
         val strategy = if (actual == spec.build()) spec.topology.name else "EXPLICIT"
         val expectedArchitecture = ArchitectureIR(spec.name,gate,gate.interfacePorts(),strategy,gate.truth())
         val tech = TechnologyIR()
-        val structure = rtlValid && candidate.artifact("architecture.json").blob.hash == Canonical.hash(expectedArchitecture) &&
+        val mapping = candidate.artifacts.singleOrNull { it.name == "mapping.json" }
+        val synthesizedTable = gate is FunctionTable && strategy != "EXPLICIT" &&
+            candidate.transforms.any { it.operation == "electric-placement" }
+        val mappingValid = if (synthesizedTable)
+            mapping != null && mapping.blob.hash == Canonical.hash(TableSynthesis.map(gate,spec.topology))
+        else mapping == null
+        val structure = mappingValid && rtlValid && candidate.artifact("architecture.json").blob.hash == Canonical.hash(expectedArchitecture) &&
             candidate.artifact("constraints.json").blob.hash == Canonical.hash(ConstraintsIR(gate.outputs,gate.truth())) &&
             candidate.technology == Technology(tech.name,tech.version,Canonical.hash(tech)) &&
             candidate.artifact("technology.json").blob.hash == candidate.technology.manifest &&
@@ -236,7 +251,7 @@ class VlsiDomain(
             candidate.artifact("switches.v").blob.hash == sha256(Verilog.switches(actual, gate)) &&
             candidate.artifact("logic.json").blob.hash == Canonical.hash(table)
         local("structure", structure, if (structure) "${actual.devices.size} MOS, ${actual.nets().size} nets, ${actual.ports.size} exports"
-            else "Inconsistent device, port, net, technology or representation", extracted.file("stats.tsv"),behavioral)
+            else "Inconsistent device, port, net, technology or representation", extracted.file("stats.tsv"),behavioral + listOfNotNull(mapping))
         val matches = actual == reference && extracted.file("extracted.tsv").blob == candidate.artifact("extracted.tsv").blob &&
             extracted.file("design.spi").blob == candidate.artifact("design.spi").blob
         local("reopen", matches, if (matches) "Independent JVM recovered identical MOS terminals, dimensions and SPICE"

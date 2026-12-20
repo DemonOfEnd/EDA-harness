@@ -53,9 +53,9 @@
 | Инструмент | Условия и действие |
 | --- | --- |
 | `project_open` | Создаёт пустой проект либо возвращает голову существующего проекта. Повтор безопасен без ключа. |
-| `design_create` | `name` и `gate`. Доступны `nWidth`, `pWidth`, `length` в λ, `topology`, `hierarchical` и `layout`. |
+| `design_create` | `name` и `gate` (имя из `gates` или [таблица функции](../verification/tables.md)). Доступны `nWidth`, `pWidth`, `length` в λ, `topology`, `hierarchical` и `layout`. |
 | `design_patch` | `base`. Изменение размеров, топологии либо `edits` со списком `id` и новых `width`, `length`, `gate`, `source`, `drain`. Намерение схемы сохраняется. Можно добавить layout. |
-| `design_import` | `file`, `sha256` и ожидаемая `gate`. Для поддерживаемого GDSII дополнительно `gdsFile` и `gdsSha256`. Только локальные файлы `imports`. |
+| `design_import` | `file`, `sha256` и ожидаемая `gate` (имя или таблица). Для поддерживаемого GDSII дополнительно `gdsFile` и `gdsSha256`. Только локальные файлы `imports`. |
 | `design_export` | `artifact` и `file`, необязательная `revision`. Копирует в `exports` с проверкой SHA-256 и без замены. Ключ не нужен. |
 | `thermal_create` | `name`, `ambientK`, `limitK`, `nodes` и `links` для нового проекта. [Единицы, поля и пример](../specifications/thermal.md). |
 | `thermal_patch` | `base` и `ambientK` или `powers` с новыми `powerW` и `id`. |
@@ -79,7 +79,7 @@
 
 Последние три инструмента сразу возвращают задачу. Внутри `task_submit.arguments` укажите точные аргументы выбранного инструмента без `project` и `idempotencyKey`. В очереди поддерживаются создание, импорт, изменение, восстановление, проверки, симуляция, оптимизация и бенчмарки. Для проверок и оптимизации обязательно явно закрепить `revision`. В тепловых задачах `delegate=true` требует заранее разрешённого [обмена](exchange.md).
 
-Для отложенного решения по `design_create` передайте `chooseGate` со списком разных допустимых функций вместо `arguments.gate`. Запишите `id` из ответа, прочитайте `decision` и передайте `choice` в `task_resume`. Сервер не инициирует запросы к моделям. В статусе различаются QUEUED, WAITING, RUNNING, RETRY, BLOCKED, FAILED, CANCELLED и SUCCEEDED. Получайте `result` и `diagnostic` через `task_status`, учитывайте промежуточный `checkpoint` и [учёт ресурсов](../operations/resources.md).
+Для отложенного решения по `design_create` передайте `chooseGate` со списком разных имён из `engine_capabilities.gates` вместо `arguments.gate`. Запишите `id` из ответа, прочитайте `decision` и передайте `choice` в `task_resume`. Сервер не инициирует запросы к моделям. В статусе различаются QUEUED, WAITING, RUNNING, RETRY, BLOCKED, FAILED, CANCELLED и SUCCEEDED. Получайте `result` и `diagnostic` через `task_status`, учитывайте промежуточный `checkpoint` и [учёт ресурсов](../operations/resources.md).
 
 ## Ошибки инструментов
 

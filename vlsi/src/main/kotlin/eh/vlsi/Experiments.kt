@@ -117,7 +117,7 @@ class Experiments(
         ctx.beforePublish()
         repo.db.write { c ->
             repo.attach(c, ctx.project, blob.hash, "experiment", blob)
-            repo.memory.record(c, ctx.project, MemoryRecord(MemoryKind.OPTIMIZATION, "vlsi/${spec.gate.name}",
+            repo.memory.record(c, ctx.project, MemoryRecord(MemoryKind.OPTIMIZATION, "vlsi/${spec.gate.contractId}",
                 base.technology.id, base.technology.version, Trust.OBSERVED, "${spec.gate.name} ${plan.objective} ${blob.hash.take(16)}",
                 "Reference ${plan.baseline}, $count trials, ${report.pareto.size} Pareto points. " +
                     "Selected proof ${selected?.measurement?.proof ?: "none"}. ${report.stop}.", blob.hash,base.technology.manifest))

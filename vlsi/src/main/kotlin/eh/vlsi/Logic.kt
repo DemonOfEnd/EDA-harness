@@ -21,13 +21,13 @@ data class LogicTable(val inputs: List<String>, val outputs: List<String>, val r
                 row.output.all { it in "01xz" } && (row.output.all { it in "01" } || row.violations.isNotEmpty())
         }) { "Malformed, reordered or ambiguous logic vector" }
     }
-    fun matches(gate: Gate) = inputs == gate.inputs && outputs == gate.outputs &&
+    fun matches(gate: CellFunction) = inputs == gate.inputs && outputs == gate.outputs &&
         rows.map { it.output } == gate.truth() && rows.all { it.violations.isEmpty() }
 }
 
 /** Independent fixed-point conduction analysis. A floating node is never interpreted as zero. */
 object Conduction {
-    fun evaluate(circuit: Circuit, gate: Gate): LogicTable {
+    fun evaluate(circuit: Circuit, gate: CellFunction): LogicTable {
         ensure(circuit.ports == gate.interfacePorts()) { "Native exports do not implement the specified interface" }
         val nets = circuit.nets()
         val gates = circuit.devices.map { it.gate }.toSet()
@@ -87,7 +87,7 @@ object Conduction {
 }
 
 @Serializable
-data class ArchitectureIR(val top: String, val function: Gate, val ports: Map<String, Port>,
+data class ArchitectureIR(val top: String, val function: CellFunction, val ports: Map<String, Port>,
                           val topology: String, val truth: List<String>) {
     init {
         signal(top)
@@ -131,7 +131,7 @@ object CircuitGraph {
             vertices += Vertex(id, kind, label, buildJsonObject { attrs.forEach { put(it.first, it.second) } })
         }
         fun link(src: String, rel: String, dst: String) { edges += Edge(src, rel, dst) }
-        vertex("top", "cell", circuit.name, "function" to spec.gate.name)
+        vertex("top", "cell", circuit.name, "function" to spec.gate.contractId)
         vertex("tech", "technology", technology.id, "version" to technology.version, "sha256" to technology.manifest)
         vertex("truth", "constraint", "Exhaustive truth table", "rows" to spec.gate.truth().size.toString())
         link("top", "uses", "tech")

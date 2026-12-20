@@ -8,6 +8,16 @@ import kotlinx.serialization.json.*
 import java.util.Base64
 
 private val designName = textField(48, "^[A-Za-z][A-Za-z0-9_]{0,47}$")
+private val tablePin = textField(16, "^[A-Z][A-Z0-9_]{0,15}$")
+private val tableSchema = objectField(mapOf(
+    "inputs" to listField(tablePin,1,4), "outputs" to listField(tablePin,1,3),
+    "rows" to listField(textField(3,"^[01]{1,3}$"),2,16), "schema" to numberField(1,1)
+), setOf("inputs","outputs","rows"))
+private val namedGate = enumField<Gate>()
+private val functionField = Field(buildJsonObject {
+    put("anyOf",JsonArray(listOf(namedGate.schema,tableSchema.schema)))
+}) { namedGate.validate(it) || tableSchema.validate(it) }
+private fun JsonObject.function() = Canonical.parse<CellFunction>(getValue("gate").toString())
 private val dimension = numberField(1, 10000)
 private val change = mapOf("idempotencyKey" to identifier, "base" to digest, "mode" to enumField<Mode>())
 private val layoutField = mapOf("layout" to boolField())
@@ -76,7 +86,7 @@ class Gateway(val repo: Repository, val runner: ProcessRunner, val options: Opti
                 ensure(prior == null || prior.domain == "vlsi",Code.CONFLICT) { "Expected a VLSI project" }
                 when (name) {
                     "design_create" -> {
-                        val spec = Intent(a.string("name"), Gate.valueOf(a.string("gate")), a.int("nWidth",3), a.int("pWidth",6),
+                        val spec = Intent(a.string("name"), a.function(), a.int("nWidth",3), a.int("pWidth",6),
                             a.int("length",2), a.opt("topology")?.let(Topology::valueOf) ?: Topology.STATIC,
                             hierarchical=a["hierarchical"]?.jsonPrimitive?.boolean ?: false)
                         vlsi.create(project, base, spec, layout = layout == true)
@@ -92,7 +102,7 @@ class Gateway(val repo: Repository, val runner: ProcessRunner, val options: Opti
                                 ensure(sha256(it) == a.string("gdsSha256"),Code.INTEGRITY) { "Imported GDSII hash changed" }
                             }
                         }
-                        vlsi.importNative(project, base, Gate.valueOf(a.string("gate")), bytes,layout == true,gds)
+                        vlsi.importNative(project, base, a.function(), bytes,layout == true,gds)
                     }
                     "design_patch" -> {
                         val input = prior ?: fail(Code.CONFLICT, "Need a base revision")
@@ -257,6 +267,15 @@ class Gateway(val repo: Repository, val runner: ProcessRunner, val options: Opti
         put("electric", json(electric))
         put("backends",json((thermal.providers + electric).sortedBy { it.id }))
         put("gates", json(Gate.entries.map { it.name }))
+        putJsonObject("functionTable") {
+            put("schema", SCHEMA)
+            put("maxInputs", 4)
+            put("maxOutputs", 3)
+            put("rowOrder", "ascending-binary-msb-first")
+            put("outputOrder", "left-to-right")
+            put("constantOutputs", false)
+            put("unusedInputs", false)
+        }
         put("samplingAdvertised", "sampling" in clientCapabilities)
         put("decisionProtocol", "explicit-resume")
         putJsonObject("executables") {
@@ -291,15 +310,15 @@ class Gateway(val repo: Repository, val runner: ProcessRunner, val options: Opti
                 "relation" to identifier, "depth" to numberField(0,64), "limit" to numberField(1,100)), action = ::query),
         Tool("design_inspect", "Read a bounded page of native circuit devices or thermal nodes with computed temperatures.", emptyList(),
             optionalRevision + mapOf("offset" to numberField(0,1000000), "limit" to numberField(1,100)), action = ::inspect),
-        Tool("design_create", "Generate and verify one native CMOS cell. Supply base when replacing an existing head.",
-            listOf("name","gate","idempotencyKey"), change + layoutField + parameters + mapOf("name" to designName, "gate" to enumField<Gate>(),"hierarchical" to boolField()),
+        Tool("design_create", "Generate and verify a native CMOS cell. Use a named gate or {inputs, outputs, rows} with uppercase pins and one output word per ascending binary input, MSB first. Supply base when replacing a head.",
+            listOf("name","gate","idempotencyKey"), change + layoutField + parameters + mapOf("name" to designName, "gate" to functionField,"hierarchical" to boolField()),
             true) { mutate("design_create", it) },
         Tool("design_patch", "Edit MOS dimensions in lambda, terminal nets or gate topology. Functional intent stays fixed.",
             listOf("base","idempotencyKey"), change + layoutField + parameters + mapOf("edits" to listField(deviceEdit,1,128)), true) {
             mutate("design_patch", it)
         },
-        Tool("design_import", "Load a self-contained supported Electric JELIB file from imports, pinned by SHA-256.",
-            listOf("file","sha256","gate","idempotencyKey"), change + layoutField + mapOf("file" to identifier, "sha256" to digest, "gate" to enumField<Gate>(),
+        Tool("design_import", "Load a self-contained supported Electric JELIB from imports, pinned by SHA-256. Specify an independent named gate or complete truth table.",
+            listOf("file","sha256","gate","idempotencyKey"), change + layoutField + mapOf("file" to identifier, "sha256" to digest, "gate" to functionField,
                 "gdsFile" to identifier, "gdsSha256" to digest),
             true) { mutate("design_import", it) },
         Tool("design_export", "Copy a verified revision artifact to exports. Existing files are never replaced.",

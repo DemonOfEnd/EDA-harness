@@ -24,7 +24,7 @@ class Digital(private val repo: Repository, private val runner: ProcessRunner, p
 
     internal fun program(name: String) = runner.tools.find(name) ?: fail(Code.UNSUPPORTED, "$name not installed")
 
-    fun simulate(circuit: Circuit, gate: Gate): Check = repo.workspace.transient { dir ->
+    fun simulate(circuit: Circuit, gate: CellFunction): Check = repo.workspace.transient { dir ->
         val compiler = program("iverilog")
         val runtime = program("vvp")
         val version = runner.version("iverilog", listOf("-V"), token, dir)
@@ -61,7 +61,7 @@ class Digital(private val repo: Repository, private val runner: ProcessRunner, p
         else done(Outcome.PASS, "Matched all ${gate.truth().size} input vectors on the extracted transistor network")
     }
 
-    fun formal(circuit: Circuit, gate: Gate): Check = repo.workspace.transient { dir ->
+    fun formal(circuit: Circuit, gate: CellFunction): Check = repo.workspace.transient { dir ->
         val yosys = program("yosys")
         val version = runner.version("yosys", listOf("-V"), token, dir)
         val design = Verilog.extracted(circuit, gate)
@@ -101,7 +101,7 @@ class Digital(private val repo: Repository, private val runner: ProcessRunner, p
     }
 
     companion object {
-        internal fun checkRows(gate: Gate, lines: List<String>): List<String>? {
+        internal fun checkRows(gate: CellFunction, lines: List<String>): List<String>? {
             val actual = lines.filter { it.startsWith("EH_ROW") }
             if (actual.size != gate.truth().size) return null
             val pattern = Regex("EH_ROW ([01]{${gate.inputs.size}}) ([01xz]{${gate.outputs.size}})")

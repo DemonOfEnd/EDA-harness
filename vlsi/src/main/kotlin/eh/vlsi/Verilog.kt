@@ -4,7 +4,7 @@ import eh.kernel.*
 
 /** Only names created by this encoder ever become Verilog identifiers. */
 object Verilog {
-    private fun signals(circuit: Circuit, gate: Gate): Map<String, String> {
+    private fun signals(circuit: Circuit, gate: CellFunction): Map<String, String> {
         val result = circuit.nets().withIndex().associate { it.value to "w${it.index}" }.toMutableMap()
         result["VDD"] = "vdd"
         result["GND"] = "gnd"
@@ -13,7 +13,7 @@ object Verilog {
         return result
     }
 
-    fun switches(circuit: Circuit, gate: Gate): String = buildString {
+    fun switches(circuit: Circuit, gate: CellFunction): String = buildString {
         val names = signals(circuit, gate)
         appendLine("module switches(input [${gate.inputs.lastIndex}:0] i, output [${gate.outputs.lastIndex}:0] o);")
         appendLine("  supply1 vdd; supply0 gnd;")
@@ -26,7 +26,7 @@ object Verilog {
     }
 
     /** Test stimulus contains no answers. The independent host oracle checks every emitted bit. */
-    fun stimulus(gate: Gate): String = buildString {
+    fun stimulus(gate: CellFunction): String = buildString {
         appendLine("module tb;")
         appendLine("  reg [${gate.inputs.lastIndex}:0] i; wire [${gate.outputs.lastIndex}:0] o;")
         appendLine("  switches dut (.i(i), .o(o));")
@@ -41,7 +41,7 @@ object Verilog {
     }
 
     /** Logical pull-up equations are derived from actual pMOS paths, never from the golden rows. */
-    fun extracted(circuit: Circuit, gate: Gate): String = buildString {
+    fun extracted(circuit: Circuit, gate: CellFunction): String = buildString {
         val names = signals(circuit, gate)
         val pulls = circuit.devices.filter { it.type == Polarity.P }.groupBy { it.drain }
         val visited = mutableSetOf<String>()
@@ -67,9 +67,9 @@ object Verilog {
         appendLine("endmodule")
     }
 
-    fun golden(gate: Gate): String = RtlIR.from(gate).verilog()
+    fun golden(gate: CellFunction): String = RtlIR.from(gate).verilog()
 
-    fun miter(gate: Gate, assertions: Boolean = false): String = buildString {
+    fun miter(gate: CellFunction, assertions: Boolean = false): String = buildString {
         appendLine("module miter(input [${gate.inputs.lastIndex}:0] i, output mismatch);")
         appendLine("  wire [${gate.outputs.lastIndex}:0] a, b;")
         appendLine("  actual left (.i(i), .o(a)); expected right (.i(i), .o(b));")

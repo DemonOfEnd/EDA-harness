@@ -155,6 +155,11 @@ data class Hierarchy(val root: String, val exports: Map<String,Port>, val uses: 
                 return y
             }
             when (intent.gate) {
+                is FunctionTable -> {
+                    val mapping = TableSynthesis.map(intent.gate,intent.topology)
+                    ensure(mapping.steps.size <= 64,Code.UNSUPPORTED) { "Mapping exceeds the 64 instance hierarchy profile" }
+                    for ((kind,a,b,y) in mapping.steps) block(kind,a,b,y)
+                }
                 Gate.BUFFER -> block(Gate.INV,block(Gate.INV,"A"),y="Y")
                 Gate.AND2 -> block(Gate.INV,block(Gate.NAND2,"A","B"),y="Y")
                 Gate.OR2 -> block(Gate.INV,block(Gate.NOR2,"A","B"),y="Y")
@@ -176,7 +181,7 @@ data class Hierarchy(val root: String, val exports: Map<String,Port>, val uses: 
                     block(Gate.NAND2,carryAB,carryIn,"COUT")
                 }
                 Gate.INV -> block(Gate.INV,"A",y="Y")
-                Gate.NAND2,Gate.NOR2,Gate.XOR2 -> block(intent.gate,"A","B","Y")
+                Gate.NAND2,Gate.NOR2,Gate.XOR2 -> block(intent.gate as Gate,"A","B","Y")
             }
             return Hierarchy(intent.name,intent.gate.interfacePorts(),uses,leaves.values.toList())
         }

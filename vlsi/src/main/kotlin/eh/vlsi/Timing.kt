@@ -32,12 +32,12 @@ class Timing(private val repo: Repository, private val runner: ProcessRunner, pr
             return reverse.reversed()
         }
 
-        private fun function(g: Gate, output: Int) = g.truth().indices.filter { g.expected(it)[output] == '1' }.joinToString(" + ") { row ->
+        private fun function(g: CellFunction, output: Int) = g.truth().indices.filter { g.expected(it)[output] == '1' }.joinToString(" + ") { row ->
             "(" + g.inputs.mapIndexed { i,name -> if (row and (1 shl (g.inputs.lastIndex-i)) == 0) "!$name" else name }
                 .joinToString(" * ") + ")"
         }
 
-        private fun library(g: Gate, measurements: List<Transition>): String = buildString {
+        private fun library(g: CellFunction, measurements: List<Transition>): String = buildString {
             appendLine("library (eh_measured) {")
             appendLine(" delay_model : table_lookup; time_unit : \"1ns\"; voltage_unit : \"1V\";")
             appendLine(" current_unit : \"1mA\"; capacitive_load_unit (1,pf);")
@@ -73,7 +73,7 @@ class Timing(private val repo: Repository, private val runner: ProcessRunner, pr
         }
     }
 
-    private fun extract(trace: Path, corner: Corner, seq: List<Int>, gate: Gate): List<Transition> {
+    private fun extract(trace: Path, corner: Corner, seq: List<Int>, gate: CellFunction): List<Transition> {
         val separator = Regex("\\s+")
         val results = mutableListOf<Transition>()
         val thresholds = listOf(.2,.5,.8)
@@ -128,7 +128,7 @@ class Timing(private val repo: Repository, private val runner: ProcessRunner, pr
         return results
     }
 
-    fun verify(c: Circuit, gate: Gate): Check = repo.workspace.transient { dir ->
+    fun verify(c: Circuit, gate: CellFunction): Check = repo.workspace.transient { dir ->
         val sta = runner.tools.find("sta") ?: fail(Code.UNSUPPORTED,"OpenSTA not installed")
         val spice = runner.tools.find("ngspice") ?: fail(Code.UNSUPPORTED,"ngspice not installed")
         val version = runner.version("sta",listOf("-version"),token,dir)

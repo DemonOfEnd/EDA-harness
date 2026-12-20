@@ -131,7 +131,7 @@ class Search(private val base: Intent, private val plan: ExperimentIR, private v
     }
 
     private fun initial(): List<Intent> {
-        val alternatives = if (plan.alternatives && base.gate in setOf(Gate.XOR2, Gate.XNOR2, Gate.HALF_ADDER, Gate.FULL_ADDER))
+        val alternatives = if (plan.alternatives && base.gate.supportsAlternatives)
             Topology.entries.filter { it != base.topology }.map { base.copy(topology = it) } else emptyList()
         return alternatives + neighbors(base)
     }

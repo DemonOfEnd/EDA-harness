@@ -45,6 +45,6 @@ data class RtlIR(
     }
 
     companion object {
-        fun from(gate: Gate) = RtlIR(gate.inputs,gate.outputs,gate.truth().mapIndexed(::CaseBranch))
+        fun from(gate: CellFunction) = RtlIR(gate.inputs,gate.outputs,gate.truth().mapIndexed(::CaseBranch))
     }
 }

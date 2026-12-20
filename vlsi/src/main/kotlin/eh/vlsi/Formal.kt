@@ -11,9 +11,13 @@ import java.nio.file.Path
 class Formal(private val repo: Repository, private val runner: ProcessRunner, private val token: Cancellation) {
     private val job = Resources(1, 512, 96, 8)
 
-    /** Separate expression oracle, independent of both table generation and transistor path extraction. */
-    internal fun property(gate: Gate): String {
+    /** Named arithmetic properties or minterms from the submitted truth table, independent of transistor extraction. */
+    internal fun property(gate: CellFunction): String {
         val rhs = when (gate) {
+            is FunctionTable -> gate.outputs.indices.joinToString(", ",prefix="{",postfix="}") { bit ->
+                val terms = gate.rows.indices.filter { gate.rows[it][bit] == '1' }
+                terms.joinToString(" | ",prefix="(",postfix=")") { row -> "(i == ${gate.inputs.size}'d$row)" }
+            }
             Gate.INV -> "~i[0]"
             Gate.BUFFER -> "i[0]"
             Gate.NAND2 -> "~&i"
@@ -69,7 +73,7 @@ class Formal(private val repo: Repository, private val runner: ProcessRunner, pr
         depth 1
     """).trimIndent() + "\n"
 
-    fun prove(c: Circuit, gate: Gate, assertions: Boolean): Check = repo.workspace.transient { dir ->
+    fun prove(c: Circuit, gate: CellFunction, assertions: Boolean): Check = repo.workspace.transient { dir ->
         val engine = if (assertions) "sby" else "eqy"
         val check = if (assertions) "properties" else "partition-equivalence"
         val exe = runner.tools.find(engine) ?: fail(Code.UNSUPPORTED, "$engine not installed")
@@ -81,7 +85,7 @@ class Formal(private val repo: Repository, private val runner: ProcessRunner, pr
             if (assertions) put("z3", runner.version("z3", listOf("--version"), token, dir))
             put("method", if (assertions) "smtbmc-k-induction" else "partition-sat")
             put("depth", if (assertions) 2 else 1)
-            put("contract", gate.name)
+            put("contract", gate.contractId)
             put("timeoutSeconds", runner.governor.limits.processSeconds)
         }
         val files = mutableListOf<Artifact>()

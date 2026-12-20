@@ -30,7 +30,7 @@ object LevelOne {
                              val endNs: Int, val columns: Int)
 
     /** Only internally generated element numbers, node indices and validated numeric values enter SPICE. */
-    internal fun deck(c: Circuit, gate: Gate, corner: Corner,
+    internal fun deck(c: Circuit, gate: CellFunction, corner: Corner,
                       sequence: List<Int> = gate.truth().indices.map { it xor (it shr 1) } + 0): Deck {
         ensure(c.ports == gate.interfacePorts()) { "Incorrect transient interface" }
         val nodes = c.nets().withIndex().associate { it.value to "q${it.index}" } + mapOf("VDD" to "vdd", "GND" to "0")
@@ -161,7 +161,7 @@ object LevelOne {
 }
 
 class Analog(private val repo: Repository, private val runner: ProcessRunner, private val token: Cancellation) {
-    fun check(circuit: Circuit, gate: Gate, acrossCorners: Boolean, typical: Check? = null): Check {
+    fun check(circuit: Circuit, gate: CellFunction, acrossCorners: Boolean, typical: Check? = null): Check {
         val name = if (acrossCorners) "pvt" else "transient"
         val engine = runner.tools.find("ngspice") ?: fail(Code.UNSUPPORTED, "ngspice not installed")
         val version = repo.workspace.transient { runner.version("ngspice", listOf("-v"), token, it) }
