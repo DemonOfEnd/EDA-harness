@@ -1,0 +1,87 @@
+name: Engineering Harness verification
+on:
+  pull_request:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: verification-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      GRADLE_USER_HOME: ${{ github.workspace }}/.work/gradle
+      PYTHONDONTWRITEBYTECODE: "1"
+    steps:
+      - name: Check out full history
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check repository and pinned loader
+        run: |
+          python3 scripts/check_repository.py
+          python3 scripts/dependencies_test.py
+          python3 scripts/repository_test.py
+
+      - name: Set up Java 17
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "17"
+          overwrite-settings: false
+
+      - name: Verify and prepare local engines
+        run: |
+          python3 scripts/fetch.py electric
+          python3 scripts/digital_tools.py
+          python3 scripts/build_engines.py ngspice sta
+          echo "EH_TEST_TOOL_DIRS=$PWD/.work/digital/bin:$PWD/.work/eda/bin" >> "$GITHUB_ENV"
+          echo "$PWD/.work/eda/bin" >> "$GITHUB_PATH"
+          echo "$PWD/.work/digital/bin" >> "$GITHUB_PATH"
+
+      - name: Run JVM suite and build distributions
+        run: |
+          ./gradlew --no-daemon --max-workers=2 clean test :harness:installDist :bench:installDist
+          python3 scripts/distribution_test.py
+
+      - name: Check real MCP sessions and recovery
+        run: |
+          python3 scripts/protocol_test.py
+          python3 scripts/minimal_test.py
+          python3 scripts/security_test.py
+          python3 scripts/pipeline_test.py
+          python3 scripts/tasks_test.py
+          python3 scripts/store_test.py
+          python3 scripts/outcomes_test.py
+          python3 scripts/thermal_test.py
+          python3 scripts/worker_test.py
+
+      - name: Exercise CMOS, formal verification, optimization and benchmark RTL
+        run: |
+          python3 scripts/evidence_test.py
+          python3 scripts/rail_faults_test.py
+          python3 scripts/tables_test.py
+          python3 scripts/hierarchy_test.py
+          python3 scripts/layout_test.py
+          python3 scripts/optimizer_test.py
+          python3 scripts/architectures_test.py
+          python3 scripts/provenance_test.py
+          python3 scripts/context_test.py
+          python3 scripts/bench_test.py T1 T2 T3 T4 T5 T6 T7
+          python3 scripts/rtl_mutations.py
+
+      - name: Recheck installed software and source tree
+        run: |
+          python3 scripts/digital_tools.py --verify-only
+          python3 scripts/fetch.py --offline electric
+          python3 scripts/check_repository.py --compare-electric
+          git diff --exit-code
+          test -z "$(git ls-files --others --exclude-standard)"
