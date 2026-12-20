@@ -2,7 +2,7 @@
 """Read-only, independent verifier for EH-JSON/1, the local CAS, evidence and publication history.
 
 No JVM or integration classes are imported. Run on a stopped workspace or a coherent copy.
-This verifies provenance, policy and the existence of positive witnesses. It does not rerun EDA.
+This verifies provenance, policy, evidence and CMOS digital traces. It does not execute EDA.
 """
 from __future__ import annotations
 
@@ -89,6 +89,199 @@ def policy_for(rev, mode):
     return dict(schema=1, mode=mode, required=sorted(required), rules=rules)
 
 
+def engine_json(raw):
+    """External JSON need not be canonical, but duplicate keys would make it ambiguous."""
+    def unique(items):
+        result = dict(items)
+        require(len(result) == len(items), "duplicate key in engine output")
+        return result
+    return json.loads(raw, object_pairs_hook=unique)
+
+
+def vcd_rows(trace, width_in, width_out):
+    """Read only the two top-level ports of the generated zero-delay Icarus testbench."""
+    header, separator, body = trace.partition("$enddefinitions $end")
+    require(separator and header.count("$scope module tb $end") == 1, "missing VCD testbench")
+    top = header.split("$scope module tb $end", 1)[1].split("$scope ", 1)[0].split("$upscope", 1)[0]
+    signals = {}
+    widths = {"i": width_in, "o": width_out}
+    for size, symbol, name in re.findall(r"(?m)^\$var (?:wire|reg) (\d+) (\S+) (i|o) ", top):
+        require(int(size) == widths[name] and symbol not in signals, "unexpected VCD port")
+        signals[symbol] = name
+    require(len(signals) == 2 and set(signals.values()) == widths.keys(), "incomplete VCD interface")
+    values = {}
+    samples = []
+    time = None
+    for line in body.splitlines():
+        if line.startswith("#"):
+            tick = int(line[1:])
+            if time is not None:
+                require(tick == time + 10 and set(values) == widths.keys(), "missing VCD sample")
+                samples.append((values["i"], values["o"]))
+            else:
+                require(tick == 0, "missing VCD origin")
+            time = tick
+            continue
+        if not line or line.startswith("$"):
+            continue
+        if line[0] in "bB":
+            bits, symbol = line[1:].split()
+        else:
+            bits, symbol = line[:1], line[1:]
+        if symbol in signals:
+            name = signals[symbol]
+            bits = bits.lower()
+            require(time is not None and 1 <= len(bits) <= widths[name] and set(bits) <= set("01xz"),
+                    "invalid VCD sample")
+            fill = bits[0] if bits[0] in "xz" else "0"
+            values[name] = bits.rjust(widths[name], fill)
+    require(time == 10 * (1 << width_in), "truncated VCD")
+    return samples
+
+
+def sat_witness(raw, width):
+    signals = engine_json(raw)["signal"]
+    widths = dict(i=width, mismatch=1, drive_fault=1, logic_fault=1)
+    bits = {}
+    for entry in signals:
+        wire, marker = entry["name"], entry["wave"]
+        require(wire in widths and wire not in bits, "unexpected SAT signal")
+        if marker == "=4":
+            data = entry["data"]
+            require(isinstance(data, list) and len(data) == 2 and data[1] == "", "invalid SAT bus")
+            sample = data[0]
+        else:
+            require(marker in ("04","14") and "data" not in entry, "invalid SAT bit")
+            sample = marker[0]
+        require(isinstance(sample, str) and len(sample) == widths[wire] and set(sample) <= set("01"),
+                "invalid SAT word")
+        bits[wire] = sample
+    require(bits.keys() == widths.keys() and bits["mismatch"] == "1" and
+            "1" in (bits["drive_fault"], bits["logic_fault"]), "inconsistent SAT witness")
+    return bits
+
+
+def audit_cmos(evidence, raw):
+    """Cross-check engine records against the actual artifacts of a single CMOS candidate."""
+    inputs = evidence["inputs"]
+    checks = {item["name"]: item for item in evidence["checks"]}
+    counts = collections.Counter()
+    if not any(item["status"] in ("PASS", "FAIL") for item in checks.values()):
+        return counts
+    models = {c["configuration"].get("model") for name,c in checks.items()
+              if name in {"properties", "partition-equivalence", "equivalence"} and c["status"] in {"PASS","FAIL"}}
+    require(len(models) <= 1 and models <= {None, "static-cmos-rails-v2"}, "formal models disagree")
+    logic = decode(raw(inputs["logic.json"]))
+    constraints = decode(raw(inputs["constraints.json"]))
+    expected = constraints["expectedRows"]
+    ni, no = len(logic["inputs"]), len(logic["outputs"])
+    require(1 <= ni <= 12 and 1 <= no <= 32 and logic["outputs"] == constraints["requiredOutputs"] and
+            len(expected) == len(logic["rows"]) == 1 << ni and
+            all(len(bits) == no and set(bits) <= set("01") for bits in expected), "invalid CMOS row dimensions")
+    words = [format(i, f"0{ni}b") for i in range(len(expected))]
+    require([row["input"] for row in logic["rows"]] == words, "logic row order mismatch")
+
+    for name, item in checks.items():
+        status = item["status"]
+        if status not in ("PASS", "FAIL"):
+            continue
+        passed = status == "PASS"
+        files = {f["name"]: f["blob"]["hash"] for f in item["artifacts"]}
+        config = item["configuration"]
+
+        def text(filename):
+            require(filename in files, f"missing {name}/{filename}")
+            return raw(files[filename]).decode("utf-8")
+
+        if name == "reopen" and passed:
+            require(item["engine"] == "electric" and files.get("extracted.tsv") == inputs["extracted.tsv"] and
+                    text("electric-read.log").strip(), "native read does not match the candidate")
+        elif name == "schematic-drc":
+            data = text("drc.tsv").strip().split("\t")
+            require(len(data) == 3 and data[0] == name and all(n.isdigit() for n in data[1:]) and
+                    passed == (data[1:] == ["0","0"]), "DRC counters disagree with verdict")
+        elif name == "erc":
+            reported = decode(raw(files["erc.json"]))
+            require(isinstance(reported, list) and passed == (not reported), "ERC report disagrees with verdict")
+        elif name == "truth":
+            actual = decode(raw(files["truth.json"]))
+            matched = all(not row["violations"] and row["output"] == y
+                          for row,y in zip(actual["rows"], expected, strict=True))
+            require(passed == matched and (not passed or actual == logic), "truth verdict contradicts logic")
+        elif name == "simulation":
+            require(item["engine"] == "iverilog" and files.get("switches.v") == inputs["switches.v"] and
+                    config.get("vectors") == len(expected), "simulation input mismatch")
+            seen = [line for line in text("simulation.log").splitlines() if line.startswith("EH_")]
+            samples = vcd_rows(text("trace.vcd"), ni, no)
+            require(seen == [f"EH_ROW {x} {y}" for x,y in samples] + ["EH_DONE"] and
+                    [x for x,_ in samples] == words and passed == ([y for _,y in samples] == expected),
+                    "Icarus verdict, trace and sample log disagree")
+            counts["waveformVectors"] += len(samples)
+        elif name == "equivalence":
+            model = config.get("model")
+            dual = model == "static-cmos-rails-v2"
+            require(item["engine"] == "yosys" and (dual or model is None) and config["inputs"] == ni and
+                    config.get("proof") == "combinational-miter", "unknown SAT configuration")
+            source = text("proof.v")
+            script = text("proof.ys").splitlines()
+            command = "sat -verify -prove mismatch 0 -show-inputs -show-outputs"
+            if dual:
+                command += " -dump_json witness.json"
+            require(script == ["read_verilog -formal proof.v", "prep -top miter -flatten", "memory_map",
+                               "opt_clean", "check -assert", command], "unexpected SAT query")
+            if "reference.v" in inputs or dual:
+                require(text("reference.v") in source and
+                        ("reference.v" not in inputs or files["reference.v"] == inputs["reference.v"]),
+                        "SAT proof uses a different reference")
+            compare = ("assign mismatch = drive_fault | logic_fault;" if dual else "assign mismatch = |(a ^ b);")
+            require(compare in source and (not dual or "assign logic_fault = |(a ^ b);" in source),
+                    "SAT proof omitted a comparison")
+            lines = [line.strip() for line in text("yosys.log").splitlines()]
+            actual = [line for line in lines if line.startswith("SAT proof finished")]
+            errors = [line for line in lines if line.startswith("ERROR:")]
+            if passed:
+                require(actual == ["SAT proof finished - no model found: SUCCESS!"] and not errors and
+                        "witness.json" not in files, "SAT success unsupported by the engine log")
+            else:
+                require(actual == ["SAT proof finished - model found: FAIL!"] and
+                        errors == ["ERROR: Called with -verify and proof did fail!"], "missing SAT refutation")
+                if dual:
+                    witness = sat_witness(raw(files["witness.json"]), ni)
+                    require(item["observation"] == ("SAT counterexample i={i} drive_fault={drive_fault} "
+                                                    "logic_fault={logic_fault}").format(**witness),
+                            "SAT observation differs from its witness")
+                    counts["counterexamples"] += 1
+            counts["railProofs" if dual else "legacySatResults"] += 1
+        elif name in ("partition-equivalence", "properties"):
+            tool = "eqy" if name == "partition-equivalence" else "sby"
+            log = text(f"{tool}.log")
+            end = "DONE (PASS, rc=0)" if passed else "DONE (FAIL, rc=2)"
+            done = [line for line in log.splitlines() if "] DONE (" in line]
+            other = "FAIL" if passed else "PASS"
+            require(item["engine"] == tool and len(done) == 1 and done[0].endswith(end) and
+                    text(f"{tool}-{status}.txt").strip() and f"{tool}-{other}.txt" not in files and
+                    (not passed) == any(fn.endswith(".vcd") and raw(h) for fn,h in files.items()),
+                    f"inconsistent {tool} conclusion")
+            if tool == "sby":
+                require(text("sby-status.txt").startswith(status+" "), "SBY status mismatch")
+                if passed:
+                    require(all(s in log for s in ("returned pass for basecase", "returned pass for induction",
+                                                   "successful proof by k-induction")), "incomplete SBY proof")
+            elif passed:
+                require("Successfully proved designs equivalent" in log and
+                        "Successfully proved equivalence of partition" in log, "incomplete EQY proof")
+            if config.get("model") == "static-cmos-rails-v2":
+                if tool == "sby":
+                    require("assert(!drive_fault && observed ==" in text("proof.v"), "SBY omits drive fault")
+                else:
+                    part = engine_json(raw(files["eqy-partition.json"]))["partition"]
+                    require(part["inbits"] == {"i": list(range(ni))} and
+                            part["outbits"] == {"o": list(range(no)), "drive_fault": [0]} and
+                            part["crossbits"] == {} and part["name"] in ("dut.drive_fault", "dut.o") and
+                            f"equivalence of partition {part['name']}" in log, "incomplete EQY boundary")
+    return counts
+
+
 class Inspector:
     def __init__(self, base: Path, db: sqlite3.Connection):
         self.base = base
@@ -104,12 +297,15 @@ class Inspector:
         require(not folder.is_symlink() and not path.is_symlink() and path.is_file(), f"missing or linked object {h}")
         return path
 
-    def read(self, h):
+    def raw(self, h):
         path = self.path(h)
         require(path.stat().st_size <= 16 * 1024**2, f"oversized metadata at {h}")
         raw = path.read_bytes()
         require(hashlib.sha256(raw).hexdigest() == h, f"metadata hash mismatch at {h}")
-        return decode(raw)
+        return raw
+
+    def read(self, h):
+        return decode(self.raw(h))
 
     def objects(self):
         for h, length in self.db.execute("SELECT hash,bytes FROM objects"):
@@ -185,6 +381,8 @@ class Inspector:
             "SELECT name,r.hash,o.bytes FROM refs r JOIN objects o ON r.hash=o.hash WHERE project=? AND owner=?",
             (project, h))}
         require(actual == refs, f"proof owner or artifact mismatch at {h}")
+        if rev["domain"] == "vlsi":
+            self.stats.update(audit_cmos(ev, self.raw))
         self.stats["proofs"] += 1
         self.stats["accepted" if ok else "rejected"] += 1
 
