@@ -2,11 +2,15 @@
 """Reject ignored paths even if staged with -f, unreviewed binaries and vendored Electric."""
 from __future__ import annotations
 
+import argparse
 import hashlib
 import io
 import pathlib
 import subprocess
 import sys
+import zipfile
+
+from fetch import PINS, validate
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 WRAPPER = "gradle/wrapper/gradle-wrapper.jar"
@@ -46,8 +50,21 @@ def ignored(paths: list[str]) -> set[str]:
     return set(filter(None, raw.decode().split("\0")))
 
 
-def scan() -> None:
+def electric_sources() -> set[bytes]:
+    jar, checksum, _ = PINS["electric"]
+    validate(ROOT / jar, checksum)
+    with zipfile.ZipFile(ROOT / jar) as source:
+        entries = [item for item in source.infolist() if item.filename.endswith(".java")]
+        if not entries:
+            sys.exit("No Electric Java sources in reference JAR")
+        result = {hashlib.sha256(source.read(item)).digest() for item in entries}
+    print(f"Reference: {len(entries)} pinned Electric Java sources, {len(result)} distinct digests")
+    return result
+
+
+def scan(compare_electric=False) -> None:
     failures = []
+    upstream = electric_sources() if compare_electric else set()
     missing = set(FORBIDDEN) - ignored(FORBIDDEN)
     blocked = ignored(ALLOWED)
     if missing or blocked:
@@ -95,7 +112,7 @@ def scan() -> None:
                 content = stream.read(int(size))
                 if len(content) != int(size) or stream.read(1) != b"\n":
                     sys.exit("Truncated git cat-file response")
-                check_content(oid, content, blobs, failures)
+                check_content(oid, content, blobs, failures, upstream)
 
     if failures:
         sys.exit("\n".join(failures))
@@ -103,8 +120,10 @@ def scan() -> None:
           f" {len(FORBIDDEN) + len(ALLOWED)} path checks")
 
 
-def check_content(oid, content, blobs, failures):
-    if blobs[oid] == {WRAPPER}:
+def check_content(oid, content, blobs, failures, upstream=()):
+    if upstream and hashlib.sha256(content).digest() in upstream:
+        failures.append(f"Identical Electric source contents at {sorted(blobs[oid])}")
+    elif blobs[oid] == {WRAPPER}:
         if hashlib.sha256(content).hexdigest() != WRAPPER_SHA:
             failures.append(f"unverified Gradle Wrapper JAR {oid}")
     elif b"\0" in content or content.startswith((b"PK\x03\x04", b"\x7fELF")):
@@ -115,4 +134,7 @@ def check_content(oid, content, blobs, failures):
 
 
 if __name__ == "__main__":
-    scan()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--compare-electric", action="store_true",
+                        help="Also match all text against exact Java contents in the local pinned JAR")
+    scan(parser.parse_args().compare_electric)
