@@ -7,12 +7,46 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import tempfile
+from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
-PINS = json.loads((ROOT / "scripts/dependencies.json").read_text(encoding="utf-8"))
 WRAPPER = "81a82aaea5abcc8ff68b3dfcb58b3c3c429378efd98e7433460610fecd7ae45f"
+
+
+def read_pins(source: str) -> dict[str, list[str]]:
+    def unique(pairs):
+        values = dict(pairs)
+        if len(values) != len(pairs):
+            raise SystemExit("Duplicate dependency key")
+        return values
+
+    pins = json.loads(source, object_pairs_hook=unique)
+    if not isinstance(pins, dict) or not pins:
+        raise SystemExit("Expected dependency manifest")
+    paths = set()
+    for key, entry in pins.items():
+        if (not re.fullmatch(r"[a-z0-9_-]+", key) or not isinstance(entry, list) or len(entry) != 3
+                or not all(isinstance(item, str) for item in entry)):
+            raise SystemExit("Invalid dependency declaration")
+        file, checksum, link = entry
+        folder = "vendor/electric/" if key == "electric" else ".work/downloads/"
+        if (not file.startswith(folder) or file.casefold() in paths
+                or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.@+-]*", file[len(folder):])):
+            raise SystemExit("Invalid dependency path")
+        paths.add(file.casefold())
+        if not re.fullmatch("[0-9a-f]{64}", checksum):
+            raise SystemExit("Expected lowercase SHA-256")
+        url = urlsplit(link)
+        if (url.scheme != "https" or not url.hostname or url.username is not None
+                or url.fragment or not link.isascii() or any(ord(ch) < 33 or ord(ch) > 126 for ch in link)):
+            raise SystemExit("Expected HTTPS dependency URL")
+    return pins
+
+
+PINS = read_pins((ROOT / "scripts/dependencies.json").read_text(encoding="utf-8"))
 
 
 def digest(path: Path) -> str:

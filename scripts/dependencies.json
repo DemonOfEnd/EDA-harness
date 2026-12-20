@@ -63,5 +63,25 @@
     ".work/downloads/bazel-9.3.2-darwin-x86_64",
     "b6560debbfff9dfb6a52b7aea6fce1465f737790fe4b99c0bb2c6059390c0dbb",
     "https://releases.bazel.build/9.3.2/release/bazel-9.3.2-darwin-x86_64"
+  ],
+  "digital-darwin-arm64": [
+    ".work/downloads/oss-cad-suite-darwin-arm64-20261201.tgz",
+    "d7a5ed2d27435dded5058c435561d37926abc889ee6545bcae78f9d6dbcca1c7",
+    "https://github.com/YosysHQ/oss-cad-suite-build/releases/download/2026-12-01/oss-cad-suite-darwin-arm64-20261201.tgz"
+  ],
+  "digital-darwin-x64": [
+    ".work/downloads/oss-cad-suite-darwin-x64-20261201.tgz",
+    "a3263631bd24ea06a456dfffbe914e9afd75829ca851da373d30381c72fc49f2",
+    "https://github.com/YosysHQ/oss-cad-suite-build/releases/download/2026-12-01/oss-cad-suite-darwin-x64-20261201.tgz"
+  ],
+  "digital-linux-arm64": [
+    ".work/downloads/oss-cad-suite-linux-arm64-20261201.tgz",
+    "26bee9496c02db9b5c36c5e618f5e78c4f10cf327eebed684e0ac915d08080b8",
+    "https://github.com/YosysHQ/oss-cad-suite-build/releases/download/2026-12-01/oss-cad-suite-linux-arm64-20261201.tgz"
+  ],
+  "digital-linux-x64": [
+    ".work/downloads/oss-cad-suite-linux-x64-20261201.tgz",
+    "0c8a46ef2026f4672916534f2c417c55eb378988ad5961bb01b9c09ff7c1bb93",
+    "https://github.com/YosysHQ/oss-cad-suite-build/releases/download/2026-12-01/oss-cad-suite-linux-x64-20261201.tgz"
   ]
 }
