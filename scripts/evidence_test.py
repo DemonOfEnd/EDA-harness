@@ -6,6 +6,8 @@ import argparse
 import contextlib
 import copy
 import hashlib
+import json
+import re
 from pathlib import Path
 import sqlite3
 import tempfile
@@ -23,20 +25,33 @@ def create(work):
         bad = c.call("design_patch", project=project, base=original["revision"], edits=[dict(id="MN0", gate="GND")],
                      idempotencyKey="bad", error="VERIFICATION_FAILED")
         assert bad["details"]["proof"]
+        for mos, rail in (("MN0", "GND"), ("MP0", "VDD")):
+            reject = c.call("design_patch", project=project, base=original["revision"],
+                            edits=[dict(id=mos, gate=rail)], mode="RESEARCH",
+                            idempotencyKey="analog-" + mos, error="VERIFICATION_FAILED")
+            report = json.loads(c.artifact(project, reject["details"]["proof"]))
+            failures = {"equivalence", "erc", "simulation", "truth", "transient", "pvt"}
+            actual = {item["name"]: item["status"] for item in report["checks"]}
+            assert actual == {k: "FAIL" if k in failures else "PASS" for k in report["policy"]["required"]}, actual
+            assert failures <= set(actual) and c.call("project_state", project=project)["head"]["sequence"] == 1
         physical = c.call("design_patch", project=project, base=original["revision"], layout=True,
                           idempotencyKey="layout")
         report = c.call("verify", project=project, revision=physical["publication"]["revision"], mode="SIGN_OFF")
         assert report["accepted"] and len(report["required"]) == 16
 
 
-def verify(work):
+def verify(work, existing=False):
     before = inspect_store(work, "STANDARD")
-    assert (before["accepted"], before["rejected"], before["revisions"]) == (3,1,2)
-    assert before.get("railProofs") == 4 and before.get("counterexamples") == 1, before
     with contextlib.closing(sqlite3.connect((work / "harness.sqlite").as_uri()+"?mode=ro", uri=True)) as db:
+        defects, = db.execute("SELECT COUNT(*) FROM proofs WHERE mode='RESEARCH' AND accepted=0").fetchone()
+        assert defects == 2 or (existing and defects == 0)  # archived runs precede the PVT fault cases
+        assert (before["accepted"], before["rejected"], before["revisions"]) == (3,1+defects,2)
+        assert before.get("railProofs") == 4+defects and before.get("counterexamples") == 1+defects, before
+        assert before.get("spiceRuns", 0) + before.get("legacySpiceRuns", 0) == 6 + 4*defects
+        assert before["cmosTimingPaths"] == 1 and before["cmosTransitions"] == 6
         inspector = Inspector(work, db)
         good = inspector.read(db.execute("SELECT hash FROM proofs WHERE mode='SIGN_OFF'").fetchone()[0])
-        bad = inspector.read(db.execute("SELECT hash FROM proofs WHERE accepted=0").fetchone()[0])
+        bad = inspector.read(db.execute("SELECT hash FROM proofs WHERE mode='STANDARD' AND accepted=0").fetchone()[0])
         attempts = 0
 
         def reject(doc, name, filename, edit):
@@ -88,6 +103,51 @@ def verify(work):
             else:
                 raise AssertionError(f"Undetected formal model mismatch in {name}")
         assert attempts == 22
+        reject(good, "pvt", "slow.log", lambda b: re.sub(rb"(?m)^iavg\s*=\s*\S+", b"iavg = -2e-6", b))
+        reject(good, "pvt", "slow.log", lambda b: re.sub(rb"(?m)^ts_0\s*=\s*\S+", b"ts_0 = 5.04e-9", b))
+        reject(good, "pvt", "fast.log", lambda b: re.sub(rb"(?m)^vo_0_0\s*=\s*\S+", b"vo_0_0 = 3.12", b))
+        reject(good, "pvt", "fast.log", lambda b: b.replace(b" done", b" stopped"))
+        reject(good, "pvt", "slow.log", lambda b: b + b"\niavg = -2.0e-6\n")
+        reject(good, "pvt", "slow.cir", lambda b: b.replace(b"w=600n", b"w=900n"))
+        reject(good, "pvt", "typical.cir", lambda b: b.replace(b"0 10f", b"0 15f"))
+        reject(good, "transient", "typical.cir", lambda b: b.replace(b"5.05n", b"5.08n"))
+        reject(good, "pvt", "slow.dat", lambda b: b.replace(b"v(q0)", b"v(q3)"))
+        reject(good, "pvt", "fast.dat", lambda b: b[:-100])
+        reject(good, "pvt", "fast.dat", lambda b: b + b"\n")
+
+        def changed_row(raw, index, col, value):
+            lines = raw.splitlines(keepends=True)
+            row = lines[index].split()
+            row[col] = value
+            lines[index] = b" ".join(row) + b"\n"
+            return b"".join(lines)
+
+        for index, col, value in [(2,0,b"0"), (17,1,b"1.0"), (3000,3,b"-0.0001"), (3,2,b"nan")]:
+            reject(good, "pvt", "slow.dat", lambda b: changed_row(b, index, col, value))
+        reject(good, "timing", "timing-slow.dat", lambda b: changed_row(b, 18, 1, b"0.01"))
+        reject(good, "timing", "timing-fast.cir", lambda b: b.replace(b"FALL=1", b"RISE=1"))
+        reject(good, "timing", "transitions.json", lambda b: re.sub(rb'"slewPs":[0-9.]+', b'"slewPs":2', b))
+        reject(good, "timing", "transitions.json", lambda b: b.replace(b'"inputRises":true', b'"inputRises":false'))
+        reject(good, "timing", "measured.lib", lambda b: b.replace(b"cell_fall", b"cell_rise"))
+        reject(good, "timing", "timing.sdc", lambda b: b.replace(b"-period 1.0", b"-period 2.0"))
+        reject(good, "timing", "timing.log", lambda b: b.replace(b"EH_STA_DONE", b""))
+        reject(good, "timing", "timing.log", lambda b: b.replace(b"0.100000 ^ input", b"0.200000 ^ input"))
+        for name, metric, field, value in [
+            ("area", "gateArea", "value", 12), ("transient","sampleMargin","value",1),
+            ("pvt","delay","unit","ns"), ("pvt","averagePower","value",1),
+            ("pvt","slow.fallDelay","value",3), ("timing","maxDelay","value",25),
+            ("timing","slack","value",10),
+        ]:
+            changed = copy.deepcopy(good)
+            check, = [v for v in changed["checks"] if v["name"] == name]
+            check["measurements"][metric][field] = value
+            try:
+                audit_cmos(changed, inspector.raw)
+            except ValueError:
+                attempts += 1
+            else:
+                raise AssertionError(f"Undetected alteration of {name}.{metric}")
+        assert attempts == 52
     assert inspect_store(work,"STANDARD") == before
     print(f"Verified SIGN_OFF and rejected {attempts} altered records without changing the store")
 
@@ -100,7 +160,7 @@ if __name__ == "__main__":
     if args.workspace:
         if not args.verify_existing:
             create(args.workspace.resolve())
-        verify(args.workspace.resolve())
+        verify(args.workspace.resolve(), args.verify_existing)
     else:
         if args.verify_existing:
             parser.error("--verify-existing requires a workspace")

@@ -2,7 +2,7 @@
 """Read-only, independent verifier for EH-JSON/1, the local CAS, evidence and publication history.
 
 No JVM or integration classes are imported. Run on a stopped workspace or a coherent copy.
-This verifies provenance, policy, CMOS digital traces, thermal calculations, RTL and routed tutorial layouts.
+This verifies provenance, policy, CMOS digital and analog traces, thermal calculations, RTL and routed tutorial layouts.
 It does not execute EDA.
 """
 from __future__ import annotations
@@ -18,9 +18,11 @@ import re
 import sqlite3
 
 if __package__:
-    from .eh_audit import HASH, audit_physical, audit_rtl, audit_thermal, decode, digest, encode, engine_json, require
+    from .eh_audit import (HASH, audit_analog, audit_measurement, audit_physical, audit_rtl, audit_thermal,
+                           decode, digest, encode, engine_json, require)
 else:
-    from eh_audit import HASH, audit_physical, audit_rtl, audit_thermal, decode, digest, encode, engine_json, require
+    from eh_audit import (HASH, audit_analog, audit_measurement, audit_physical, audit_rtl, audit_thermal,
+                           decode, digest, encode, engine_json, require)
 
 MODES = ("QUICK", "STANDARD", "RESEARCH", "SIGN_OFF")
 OUTCOMES = {"PASS", "FAIL", "ERROR", "TIMEOUT", "UNSUPPORTED", "NOT_RUN"}
@@ -126,7 +128,7 @@ def sat_witness(raw, width):
     return bits
 
 
-def audit_cmos(evidence, raw):
+def audit_cmos(evidence, raw, wave=None):
     """Cross-check engine records against the actual artifacts of a single CMOS candidate."""
     inputs = evidence["inputs"]
     checks = {item["name"]: item for item in evidence["checks"]}
@@ -244,6 +246,7 @@ def audit_cmos(evidence, raw):
                             part["outbits"] == {"o": list(range(no)), "drive_fault": [0]} and
                             part["crossbits"] == {} and part["name"] in ("dut.drive_fault", "dut.o") and
                             f"equivalence of partition {part['name']}" in log, "incomplete EQY boundary")
+    counts.update(audit_analog(evidence, raw, wave or raw, logic, expected))
     return counts
 
 
@@ -262,9 +265,9 @@ class Inspector:
         require(not folder.is_symlink() and not path.is_symlink() and path.is_file(), f"missing or linked object {h}")
         return path
 
-    def raw(self, h):
+    def raw(self, h, *, limit=16 * 1024**2):
         path = self.path(h)
-        require(path.stat().st_size <= 16 * 1024**2, f"oversized metadata at {h}")
+        require(path.stat().st_size <= limit, f"oversized artifact at {h}")
         raw = path.read_bytes()
         require(hashlib.sha256(raw).hexdigest() == h, f"metadata hash mismatch at {h}")
         return raw
@@ -347,7 +350,7 @@ class Inspector:
             (project, h))}
         require(actual == refs, f"proof owner or artifact mismatch at {h}")
         if rev["domain"] == "vlsi":
-            self.stats.update(audit_cmos(ev, self.raw))
+            self.stats.update(audit_cmos(ev, self.raw, lambda key: self.raw(key, limit=48 * 1024**2)))
         elif rev["domain"] == "thermal":
             self.stats.update(audit_thermal(ev, self.raw))
         elif rev["domain"] == "bench-rtl":
@@ -462,9 +465,12 @@ class Inspector:
                 "unexpected reference owner")
         for project, rev, proof, measurement in self.db.execute("SELECT project,revision,proof,result FROM experiments"):
             data = self.read(measurement)
-            require(data["revision"] == rev and data["proof"] == proof and self.db.execute(
-                "SELECT 1 FROM proofs WHERE project=? AND hash=? AND revision=?", (project, proof, rev)).fetchone(),
-                f"experiment input mismatch at {measurement}")
+            row = self.db.execute("SELECT accepted FROM proofs WHERE project=? AND hash=? AND revision=?",
+                                  (project, proof, rev)).fetchone()
+            require(data["revision"] == rev and data["proof"] == proof and row and self.db.execute(
+                "SELECT 1 FROM refs WHERE project=? AND owner=? AND name='measurement' AND hash=?",
+                (project, measurement, measurement)).fetchone(), f"experiment input mismatch at {measurement}")
+            audit_measurement(data, self.read(proof), self.raw, row[0])
             self.stats["measurements"] += 1
         return dict(self.stats, outcomes=dict(self.outcomes), heads=self.heads, auditTip=last)
 

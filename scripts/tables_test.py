@@ -123,15 +123,29 @@ def run(work):
                        rows=[f"{int(a>b)}{int(a==b)}{int(a<b)}" for a in range(4) for b in range(4)])
         c.call("project_open", project=project)
         task = c.call("task_submit", project=project, operation="design_create", idempotencyKey="compare",
-                      arguments=dict(name="cmp", gate=compare, hierarchical=True))
+                      arguments=dict(name="cmp", gate=compare, hierarchical=True, layout=True, mode="RESEARCH"))
         done = wait(c, project, task["id"])
         files = evidence(c, project, done["result"], compare)
         assert files["plan.tsv"] == files["hierarchy.tsv"]
         assert done["result"]["verification"]["checks"]["hierarchy"]["status"] == "PASS"
+        check = c.call("task_submit", project=project, operation="verify", idempotencyKey="compare-signoff",
+                       arguments=dict(revision=done["result"]["publication"]["revision"], mode="SIGN_OFF"))
+        sign = wait(c, project, check["id"], timeout=360)["result"]
+        assert sign["accepted"] and len(sign["required"]) == 17, sign
+        proof = json.loads(c.artifact(project, sign["proof"]))
+        timing, = [item for item in proof["checks"] if item["name"] == "timing"]
+        assert timing["configuration"]["directedEdges"] == 64
+        records, = [f for f in timing["artifacts"] if f["name"] == "transitions.json"]
+        arcs = json.loads(c.artifact(project, records["blob"]["hash"]))
+        assert len(arcs) == 240 and len({(a["input"], a["output"]) for a in arcs}) == 12
+        assert timing["measurements"]["slack"]["value"] >= 0
+        print("Comparator SIGN_OFF", sign["proof"], timing["measurements"], flush=True)
     with Client(work) as c:
         assert c.call("project_state", project=project)["head"]["revision"] == done["result"]["publication"]["revision"]
         assert c.call("design_create", **args) == first
     summary = inspect_store(work)
+    assert summary["cmosTimingPaths"] == 15 and summary["cmosTransitions"] == 276
+    assert summary["spiceRuns"] == 18 and summary["spiceRows"] > 740000
     print("Verified custom function store", summary, flush=True)
 
 

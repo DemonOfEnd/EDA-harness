@@ -3,3 +3,4 @@ from .common import HASH, decode, digest, encode, engine_json, require
 from .thermal import audit_thermal
 from .rtl import audit_rtl
 from .physical import audit_physical
+from .analog import audit_analog, audit_measurement
