@@ -44,7 +44,7 @@ ALLOWED = [
     WRAPPER, "gradlew", "gradlew.bat", "gradle/wrapper/gradle-wrapper.properties",
     "gradle/verification-metadata.xml", "kernel/src/main/kotlin/eh/kernel/Model.kt",
     "scripts/fetch.py", "docs/operations/install.md", "storage/gradle.lockfile",
-    "scripts/eh_audit/__init__.py", "scripts/eh_audit/common.py", "scripts/eh_audit/thermal.py",
+    "scripts/eh_audit/__init__.py", "scripts/eh_audit/common.py", "scripts/eh_audit/thermal.py", "scripts/eh_audit/rtl.py",
     "scripts/dependencies.json", "scripts/digital_tools.py", ".github/workflows/verification.yml",
     "README.md", "ARCHITECTURE.md", "CHANGELOG.md", "THIRD_PARTY_NOTICES.md",
     "docs/adr/002-publication.md", "scripts/rail_faults_test.py", "benchmarks/rtl/t4.sv",

@@ -8,10 +8,12 @@ from pathlib import Path
 import tempfile
 from protocol_test import Client, ROOT
 from tasks_test import wait
+from verify_store import inspect_store
 
 
 def run(work, suites):
     project = "benchmark"
+    traces = {}
     with Client(work) as c:
         c.call("project_open", project=project)
         c.call("benchmark_run", project=project, suite="untrusted", idempotencyKey="invalid", error="INVALID_INPUT")
@@ -31,6 +33,7 @@ def run(work, suites):
             elif suite in {f"T{i}" for i in range(1,8)}:
                 counts = [4, 787, 643, 46, 778, 615, 473]
                 rows = counts[int(suite[1:])-1]
+                traces[suite] = 2*rows
                 checks = {check["name"]: check for check in proof["checks"]}
                 assert set(checks) == {"rtl-sim", "mapped-sim", "synthesis"}
                 expected = c.artifact(project, proof["inputs"][suite.lower()+".out"]).decode().splitlines()
@@ -49,6 +52,9 @@ def run(work, suites):
                     ] + [f"EH_COMPLETE {rows}"]
             print(json.dumps(result, sort_keys=True), flush=True)
         assert c.call("project_state", project=project)["head"]["sequence"] == 0
+    data = inspect_store(work, "STANDARD")
+    if traces:
+        assert data["rtlVectors"] >= sum(traces.values()) and data["rtlNetlists"] >= len(traces)
 
 
 if __name__ == "__main__":

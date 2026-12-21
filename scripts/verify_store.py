@@ -17,9 +17,9 @@ import re
 import sqlite3
 
 if __package__:
-    from .eh_audit import HASH, audit_thermal, decode, digest, encode, engine_json, require
+    from .eh_audit import HASH, audit_rtl, audit_thermal, decode, digest, encode, engine_json, require
 else:
-    from eh_audit import HASH, audit_thermal, decode, digest, encode, engine_json, require
+    from eh_audit import HASH, audit_rtl, audit_thermal, decode, digest, encode, engine_json, require
 
 MODES = ("QUICK", "STANDARD", "RESEARCH", "SIGN_OFF")
 OUTCOMES = {"PASS", "FAIL", "ERROR", "TIMEOUT", "UNSUPPORTED", "NOT_RUN"}
@@ -349,6 +349,8 @@ class Inspector:
             self.stats.update(audit_cmos(ev, self.raw))
         elif rev["domain"] == "thermal":
             self.stats.update(audit_thermal(ev, self.raw))
+        elif rev["domain"] == "bench-rtl":
+            self.stats.update(audit_rtl(ev, self.raw))
         self.stats["proofs"] += 1
         self.stats["accepted" if ok else "rejected"] += 1
 
