@@ -146,7 +146,8 @@ class Gateway(val repo: Repository, val runner: ProcessRunner, val options: Opti
         val limit = a.int("limit", 30)
         if (operation == "provenance") return Provenance(repo).page(a)
         val allowed = when (operation) {
-            "history" -> setOf("limit")
+            "history" -> setOf("limit","before")
+            "proofs" -> setOf("revision","limit","before","rejectedOnly")
             "counts" -> setOf("revision")
             "changes" -> setOf("revision","since","limit")
             "list" -> setOf("revision","kind","after","limit")
@@ -161,7 +162,12 @@ class Gateway(val repo: Repository, val runner: ProcessRunner, val options: Opti
         if ("start" in allowed) a.string("start")
         if (operation == "path") a.string("destination")
         if (operation == "changes") a.string("since")
-        if (operation == "history") return json(repo.history(p, limit))
+        if (operation == "history") {
+            val before = a.opt("before")?.let { repo.publication(p,it).sequence } ?: Long.MAX_VALUE
+            return json(repo.history(p,limit,before))
+        }
+        if (operation == "proofs") return json(repo.proofPage(p,a.opt("revision"),a.opt("before"),
+            a["rejectedOnly"]?.jsonPrimitive?.boolean ?: false,limit))
         val seq = repo.publication(p, a.opt("revision")).sequence
         return when (operation) {
             "counts" -> json(repo.graph.counts(p, seq))
@@ -302,9 +308,10 @@ class Gateway(val repo: Repository, val runner: ProcessRunner, val options: Opti
                 }
             }
         },
-        Tool("project_query", "Query the graph. Use start for impact (incoming), cycle and subgraph, start and destination for path, since for changes. Choose one revision, proof or report for provenance and page via offset. History uses limit only.",
+        Tool("project_query", "Query the graph. Use start for impact (incoming), cycle and subgraph, start and destination for path, since for changes. Choose one revision, proof or report for provenance and page via offset. Page history with before=last revision. Page proofs for one revision with before=nextBefore and optional rejectedOnly.",
             listOf("operation"), optionalRevision + mapOf(
-                "operation" to textField(options = listOf("history","list","counts","impact","path","cycle","subgraph","changes","provenance")),
+                "operation" to textField(options = listOf("history","proofs","list","counts","impact","path","cycle","subgraph","changes","provenance")),
+                "before" to digest, "rejectedOnly" to boolField(),
                 "proof" to digest, "report" to digest, "offset" to numberField(0,1000000),
                 "since" to digest, "kind" to identifier, "after" to entityId, "start" to entityId, "destination" to entityId,
                 "relation" to identifier, "depth" to numberField(0,64), "limit" to numberField(1,100)), action = ::query),

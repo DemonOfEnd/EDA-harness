@@ -75,6 +75,7 @@ jobs:
           python3 scripts/architectures_test.py
           python3 scripts/provenance_test.py
           python3 scripts/context_test.py
+          python3 scripts/history_test.py
           python3 scripts/bench_test.py T1 T2 T3 T4 T5 T6 T7
           python3 scripts/rtl_mutations.py
 

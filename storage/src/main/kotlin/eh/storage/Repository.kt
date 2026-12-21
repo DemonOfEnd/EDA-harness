@@ -25,6 +25,17 @@ enum class Phase { RESERVED, STAGED, BEFORE_COMMIT, AFTER_COMMIT }
 data class Publication(val revision: String, val proof: String, val manifest: String, val sequence: Long)
 
 @Serializable
+data class ProofEntry(
+    val proof: String, val createdAtMs: Long, val mode: Mode, val policyHash: String,
+    val accepted: Boolean, val statuses: Map<String, Outcome>, val findings: Int
+)
+
+@Serializable
+data class ProofPage(
+    val revision: String, val publicationProof: String?, val entries: List<ProofEntry>, val nextBefore: String?
+)
+
+@Serializable
 data class Integrity(val revisions: Long, val objects: Long, val bytes: Long, val events: Long, val proofs: Long)
 
 @Serializable
@@ -146,6 +157,42 @@ class Repository(
         if (c.value("SELECT 1 FROM revisions WHERE project=? AND hash=?",key(project),validHash(hash)) != null)
             publication(c,project,hash) else null
     }
+
+    /** The cursor also pins the revision if HEAD moves. Hash orders runs tied on the same millisecond. */
+    fun proofPage(project: String, revision: String?, before: String?, rejectedOnly: Boolean, limit: Int): ProofPage =
+        db.read { c ->
+            ensure(limit in 1..100) { "Invalid proof page" }
+            val cursor = before?.let { proofRecord(c,project,it).second }
+            val id = revision?.let(::validHash) ?: cursor?.revision ?: head(c,project).revision
+                ?: fail(Code.NOT_FOUND, "No published revision")
+            ensure(cursor == null || (cursor.revision == id && !(rejectedOnly && cursor.accepted())), Code.NOT_FOUND) {
+                "Unknown proof cursor for this selection"
+            }
+            val time = if (before == null) Long.MAX_VALUE else
+                c.one("SELECT created FROM proofs WHERE project=? AND hash=?",project,before) { it.getLong(1) }
+                    ?: fail(Code.INTEGRITY, "Missing proof timestamp")
+            val published = c.value("SELECT proof FROM revisions WHERE project=? AND hash=?",key(project),id)
+            if (published != null) {
+                val ev = proofRecord(c,project,published).second
+                ensure(ev.revision == id && ev.accepted(),Code.INTEGRITY) { "Invalid publication proof" }
+            } else {
+                ensure(c.value("SELECT 1 FROM proofs WHERE project=? AND revision=? LIMIT 1",project,id) != null,
+                    Code.NOT_FOUND) { "Unknown revision" }
+            }
+            val rows = c.query("""SELECT hash,created FROM proofs WHERE project=? AND revision=?
+                AND (?=0 OR accepted=0) AND created<=? AND (created<? OR hash>?)
+                ORDER BY created DESC,hash LIMIT ?""",
+                project,id,if (rejectedOnly) 1 else 0,time,time,before ?: "",limit+1) {
+                it.getString(1) to it.getLong(2)
+            }
+            val entries = rows.take(limit).map { (hash,created) ->
+                val ev = proofRecord(c,project,hash).second
+                ensure(ev.revision == id,Code.INTEGRITY) { "Unexpected proof revision" }
+                ProofEntry(hash,created,ev.policy.mode,ev.policyHash,ev.accepted(),
+                    ev.checks.associate { it.name to it.status },ev.checks.sumOf { it.findings.size })
+            }
+            ProofPage(id,published,entries,if (rows.size > limit) entries.last().proof else null)
+        }
 
     fun failedProofs(project: String, revision: String, limit: Int): List<String> = db.read { c ->
         ensure(limit in 1..101) { "Invalid proof limit" }

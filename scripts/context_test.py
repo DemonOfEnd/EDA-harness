@@ -105,6 +105,14 @@ def run(work):
         saved = context(c, p, budget=8192)
         assert saved["otherRejectedProofs"][0]["proof"] == sign["proof"] and saved["accepted"]
         assert saved["otherRejectedProofs"][0]["findings"] == failure["findings"]
+        small = c.call("project_context", project=p, budgetBytes=512, error="RESOURCE_LIMIT")["details"]
+        assert small["accepted"] and small["otherRejectedProofs"] == [sign["proof"]]
+        assert small["statuses"] == saved["statuses"] and small["revision"] == saved["revision"]
+        listed = c.call("project_query", **small["review"])
+        assert len(listed["entries"]) == 1 and listed["publicationProof"] == saved["proof"]
+        rejected = listed["entries"][0]
+        assert rejected["proof"] == sign["proof"] and rejected["statuses"] == failure["statuses"]
+        assert not rejected["accepted"] and rejected["statuses"]["layout-drc"] == "NOT_RUN"
     with Client(work, ["--read-only"]) as c:
         assert saved == context(c, "inv", budget=8192)
         assert not context(c, "inv", proof=proof)["accepted"]

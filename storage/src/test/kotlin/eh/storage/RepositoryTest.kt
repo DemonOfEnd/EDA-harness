@@ -52,6 +52,58 @@ object CrashChild {
 class RepositoryTest {
     @TempDir lateinit var root: Path
 
+    @Test fun completeProofPagesIncludeTiesDetachedFailuresAndStableContinuation() {
+        Repository(root, quota, policies).use { r ->
+            r.open("demo")
+            r.open("other")
+            val first = r.publish("first", "one")
+            val all = mutableSetOf(first.proof)
+            val bad = mutableSetOf<String>()
+            repeat(37) { i ->
+                val ev = r.check("demo", first.revision, Mode.STANDARD, Verifier { revision, policy ->
+                    val base = r.verifier().verify(revision, policy)
+                    val original = base.checks.single().copy(version = "run-$i")
+                    val check = if (i % 9 == 0) original else original.copy(status=Outcome.FAIL,
+                        findings=listOf(Diagnostic("CONSTRAINT","Rejected run $i",Severity.ERROR)))
+                    base.copy(checks = listOf(check))
+                })
+                all += ev.hash()
+                if (!ev.accepted()) bad += ev.hash()
+            }
+            // Timestamps can coincide even when no queries are concurrent.
+            r.db.write { c -> c.change("UPDATE proofs SET created=7") }
+            val page = r.proofPage("demo", null, null, false, 4)
+            assertEquals(first.revision, page.revision)
+            assertEquals(first.proof, page.publicationProof)
+            assertEquals(all.sorted().take(4), page.entries.map { it.proof })
+            assertEquals(page.entries.last().proof, page.nextBefore)
+            val next = r.publish("next", "two", first.revision)
+            val more = r.proofPage("demo", null, page.nextBefore, false, 100)
+            assertEquals(first.revision, more.revision)
+            assertEquals(all.sorted().drop(4), more.entries.map { it.proof })
+            assertNull(more.nextBefore)
+            val rejected = r.proofPage("demo", first.revision, null, true, 100).entries
+            assertEquals(bad.sorted(), rejected.map { it.proof })
+            assertTrue(rejected.all { !it.accepted && it.statuses.getValue("nonempty") == Outcome.FAIL })
+            for (p in listOf("other","demo")) {
+                val wrong = assertThrows(HarnessFailure::class.java) {
+                    r.proofPage(p, next.revision, page.nextBefore, false, 1)
+                }
+                assertEquals(Code.NOT_FOUND, wrong.code)
+            }
+            assertThrows(HarnessFailure::class.java) { r.proofPage("demo", null, first.proof, true, 1) }
+            val error = assertThrows(HarnessFailure::class.java) { r.publish("refused", "", next.revision) }
+            val proof = error.details!!.getValue("proof").jsonPrimitive.content
+            val detached = r.proofPage("demo", r.evidence("demo",proof).revision, null, true, 1)
+            assertEquals(proof, detached.entries.single().proof)
+            assertNull(detached.publicationProof)
+            r.db.write { c -> c.change("UPDATE proofs SET accepted=0 WHERE hash=?",next.proof) }
+            assertEquals(Code.INTEGRITY, assertThrows(HarnessFailure::class.java) {
+                r.proofPage("demo", next.revision, null, false, 1)
+            }.code)
+        }
+    }
+
     @Test fun migrationPreservesV1History() {
         val head = Repository(root,quota,policies).use { r ->
             r.open("demo")

@@ -29,22 +29,39 @@ internal class ContextCompiler(private val repo: Repository) {
         val baseline = since?.let { repo.publication(project,it) }
         ensure(baseline == null || baseline.sequence <= pub!!.sequence) { "Base is newer than the requested revision" }
 
+        val statuses = ev.checks.associate { it.name to it.status.name }
+        val failures = repo.failedProofs(project,hash,33).filter { it != proof }
+        fun insufficient(reason: String, extra: JsonObjectBuilder.() -> Unit): Nothing =
+            fail(Code.RESOURCE_LIMIT,reason,buildJsonObject {
+                put("proof",proof)
+                put("revision",hash)
+                put("accepted",ev.accepted())
+                put("statuses",json(statuses))
+                put("budgetBytes",budget)
+                put("otherRejectedProofs",json(failures))
+                putJsonObject("review") {
+                    put("project",project)
+                    put("operation","proofs")
+                    put("revision",hash)
+                    put("rejectedOnly",true)
+                }
+                extra()
+            })
+        if (failures.size > 31) insufficient("Too many other rejected checks to summarize safely") {
+            put("rejectedProofs",json(failures))
+            put("reviewRequired",true)
+        }
         fun mandatoryData(file: Artifact): JsonElement {
             val ref = file.blob
-            if (ref.bytes > budget) fail(Code.RESOURCE_LIMIT,"Mandatory data exceeds budget",buildJsonObject {
-                put("proof",proof)
+            if (ref.bytes > budget) insufficient("Mandatory data exceeds budget") {
                 put("artifact",ref.hash)
                 put("bytes",ref.bytes)
-            })
+            }
             return if (file.mediaType == "application/json") repo.cas.decode<JsonElement>(ref) else JsonPrimitive(repo.cas.text(ref))
         }
         val constraints = revision.artifacts.filter { it.representation in setOf("constraint","intent") ||
             it.blob.hash == revision.technology.manifest }.associate { it.name to mandatoryData(it) }
-        val statuses = ev.checks.associate { it.name to it.status.name }
         val findings = ev.checks.filter { it.findings.isNotEmpty() }.associate { it.name to it.findings }
-        val failures = repo.failedProofs(project,hash,33).filter { it != proof }
-        if (failures.size > 31) fail(Code.RESOURCE_LIMIT,"Too many other rejected checks to summarize safely",
-            buildJsonObject { put("proof",proof); put("revision",hash); put("rejectedProofs",json(failures)) })
         val others = buildJsonArray {
             for (p in failures) {
                 val previous = repo.evidence(project,p)
@@ -153,15 +170,9 @@ internal class ContextCompiler(private val repo: Repository) {
         }
         for ((key,value) in sections) if (key in mandatory) chosen[key] = value else omitted += key
         var response = sized()
-        if (response.first > budget) fail(Code.RESOURCE_LIMIT,"Budget insufficient for constraints, requested graph and diagnostics",
-            buildJsonObject {
-                put("requiredBytes",response.first)
-                put("budgetBytes",budget)
-                put("proof",proof)
-                put("accepted",ev.accepted())
-                put("statuses",json(statuses))
-                put("otherRejectedProofs",json(failures))
-            })
+        if (response.first > budget) insufficient("Budget insufficient for constraints, requested graph and diagnostics") {
+            put("requiredBytes",response.first)
+        }
         for ((key,value) in sections) {
             if (key in mandatory) continue
             val index = omitted.indexOf(key)
