@@ -6,8 +6,7 @@ import eh.storage.*
 import eh.vlsi.*
 import kotlinx.serialization.json.*
 import java.nio.file.Files
-import java.nio.file.Path
-import kotlin.math.abs
+import java.nio.file.LinkOption.NOFOLLOW_LINKS
 
 /** Dispatch by declared domain. User input cannot add, replace or weaken any verification policy. */
 class Policies(private val domains: Map<String, PolicySource>) : PolicySource {
@@ -96,20 +95,6 @@ internal class Benchmarks(private val gateway: Gateway) {
     }
 
     private fun physical(input: Revision, ctx: TaskContext): List<Check> {
-        val expected = mapOf(
-            "A" to setOf("PIN A","x0 A"), "Y" to setOf("PIN Y","x3 Y"), "stage0" to setOf("x0 Y","x1 A"),
-            "stage1" to setOf("x1 Y","x2 A"), "stage2" to setOf("x2 Y","x3 A"))
-        fun netlistValid(def: String): Boolean {
-            val lines = def.substringAfter("\nNETS 5 ;","").substringBefore("END NETS")
-            val actual = Regex("""(?m)^\s*-\s+(\w+)\s+([^;]*);""").findAll(lines).toList()
-            if (actual.size != expected.size || actual.map { it.groupValues[1] }.toSet() != expected.keys ||
-                def.lineSequence().count { "EHINV + PLACED" in it } != 4 || "END DESIGN" !in def) return false
-            return actual.all { m ->
-                val body = m.groupValues[2]
-                val terms = Regex("""\(\s*(PIN|x[0-3])\s+([AY])\s*\)""").findAll(body).map { "${it.groupValues[1]} ${it.groupValues[2]}" }.toList()
-                terms.size == 2 && terms.toSet() == expected[m.groupValues[1]] && "+ ROUTED metal" in body
-            }
-        }
         fun check(route: Boolean): Check {
             val name = if (route) "routing" else "timing"
             val engine = if (route) "openroad" else "sta"
@@ -121,47 +106,53 @@ internal class Benchmarks(private val gateway: Gateway) {
                     val command = if (route) listOf("-no_init","-no_settings","-no_splash","-threads","1","-exit","route.tcl")
                         else listOf("-no_init","-no_splash","-exit","chain.tcl")
                     val run = runner.run(program,command,dir,Resources(1,512,96,2),ctx.token)
-                    val log = run.log
-                    val artifacts = mutableListOf(Artifact("$engine.log",cas.put(log),"text/plain","evidence"))
-                    fun output(filename: String, ir: String): Path? {
+                    val stored = cas.put(run.log)
+                    val log = cas.text(stored)
+                    val artifacts = mutableListOf(Artifact("$engine.log",stored,"text/plain","evidence"))
+                    fun output(filename: String, ir: String): Blob? {
                         val file = dir.resolve(filename)
-                        if (!Files.isRegularFile(file)) return null
-                        artifacts += Artifact(filename,cas.put(file),"text/plain",ir)
-                        return file
+                        if (!Files.isRegularFile(file,NOFOLLOW_LINKS)) return null
+                        val blob = cas.put(file)
+                        artifacts += Artifact(filename,blob,"text/plain",ir)
+                        return blob
                     }
-                    val slack = Regex("""(?m)^worst slack max\s+(\S+)""").findAll(log).singleOrNull()?.groupValues?.get(1)?.toDoubleOrNull()
-                    val complete = run.exit == 0 && slack?.isFinite() == true && "Error:" !in log && "[ERROR" !in log &&
-                        log.lineSequence().count { "(EHINV)" in it } == 4 && "slack (" in log
+                    val timing = TutorialTiming.read(log,route)
                     val status = if (route) {
                         val def = output("routed.def","layout")
                         val report = output("violations.rpt","evidence")
                         val guide = output("routing.guide","layout")
-                        val violations = Regex("""Number of violations = (\d+)""").findAll(log).lastOrNull()?.groupValues?.get(1)?.toIntOrNull()
+                        val violations = Regex("""(?m)^\[INFO DRT-\d+] +Number of violations = (\d+)\.\s*$""")
+                            .findAll(log).lastOrNull()?.groupValues?.get(1)?.toIntOrNull()
                         when {
-                            !complete || "EH_ROUTE_COMPLETE" !in log || def == null || report == null || guide == null ||
-                                violations == null || Files.size(guide) == 0L -> Outcome.ERROR
-                            !netlistValid(Files.readString(def)) || Files.size(report) != 0L || violations != 0 || slack!! < 0 -> Outcome.FAIL
+                            run.exit != 0 || timing == null || def == null || report == null || guide == null ||
+                                violations == null || def.bytes !in 1..65536L || guide.bytes !in 1..65536L -> Outcome.ERROR
+                            !timing.meetsBudget || report.bytes != 0L || violations != 0 -> Outcome.FAIL
+                            !TutorialLayout.valid(cas.text(def),cas.text(guide)) -> Outcome.FAIL
                             else -> Outcome.PASS
                         }
                     } else when {
-                        !complete || "EH_STA_COMPLETE" !in log -> Outcome.ERROR
-                        abs(slack!! - .516) > .00001 -> Outcome.FAIL
+                        run.exit != 0 || timing == null -> Outcome.ERROR
+                        !timing.meetsBudget -> Outcome.FAIL
                         else -> Outcome.PASS
                     }
                     val summary = when {
                         status != Outcome.PASS -> "Incomplete or inconsistent $engine report. Inspect $engine.log"
-                        route -> "Four placed inverters and five routed signal nets with matching terminals. Zero DRT violations"
+                        route -> "Five connected signal nets reach all ten terminals without a cross-net contact. Zero DRT violations"
                         else -> "Four measured path increments match the tutorial Liberty budget"
                     }
                     Check(name,status,engine,version,buildJsonObject {
                         put("command",json(command))
+                        put("pathContract",TutorialTiming.VERSION)
+                        if (route) put("layoutContract",TutorialLayout.VERSION)
                         put("periodNs",1)
                         put("loadPf", .01)
                         put("signalOnly",true)
                         put("rc",if (route) "global-route estimate" else "ideal wires")
                         put("timeoutSeconds",runner.governor.limits.processSeconds)
                     },if (status == Outcome.PASS) emptyList() else listOf(Diagnostic("BENCHMARK",summary,Severity.ERROR)),
-                        artifacts,if (slack?.isFinite() == true) mapOf("slack" to Quantity(slack,"ns")) else emptyMap(),summary)
+                        artifacts,timing?.let { mapOf("slack" to Quantity(it.slack,"ns"),
+                            "arrival" to Quantity(it.arrival,"ns"),"required" to Quantity(it.required,"ns")) }
+                            ?: emptyMap(),summary)
                 }
             } catch (e: HarnessFailure) { incident(name,engine,e) }
         }

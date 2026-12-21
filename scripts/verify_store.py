@@ -2,7 +2,8 @@
 """Read-only, independent verifier for EH-JSON/1, the local CAS, evidence and publication history.
 
 No JVM or integration classes are imported. Run on a stopped workspace or a coherent copy.
-This verifies provenance, policy, CMOS digital traces and thermal calculations. It does not execute EDA.
+This verifies provenance, policy, CMOS digital traces, thermal calculations, RTL and routed tutorial layouts.
+It does not execute EDA.
 """
 from __future__ import annotations
 
@@ -17,9 +18,9 @@ import re
 import sqlite3
 
 if __package__:
-    from .eh_audit import HASH, audit_rtl, audit_thermal, decode, digest, encode, engine_json, require
+    from .eh_audit import HASH, audit_physical, audit_rtl, audit_thermal, decode, digest, encode, engine_json, require
 else:
-    from eh_audit import HASH, audit_rtl, audit_thermal, decode, digest, encode, engine_json, require
+    from eh_audit import HASH, audit_physical, audit_rtl, audit_thermal, decode, digest, encode, engine_json, require
 
 MODES = ("QUICK", "STANDARD", "RESEARCH", "SIGN_OFF")
 OUTCOMES = {"PASS", "FAIL", "ERROR", "TIMEOUT", "UNSUPPORTED", "NOT_RUN"}
@@ -351,6 +352,8 @@ class Inspector:
             self.stats.update(audit_thermal(ev, self.raw))
         elif rev["domain"] == "bench-rtl":
             self.stats.update(audit_rtl(ev, self.raw))
+        elif rev["domain"] == "bench-physical":
+            self.stats.update(audit_physical(ev, self.raw))
         self.stats["proofs"] += 1
         self.stats["accepted" if ok else "rejected"] += 1
 

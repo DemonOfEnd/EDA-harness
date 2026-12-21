@@ -53,6 +53,8 @@ def run(work, suites):
             print(json.dumps(result, sort_keys=True), flush=True)
         assert c.call("project_state", project=project)["head"]["sequence"] == 0
     data = inspect_store(work, "STANDARD")
+    if "PHYSICAL" in suites:
+        assert data["routedSignalNets"] >= 5 and data["timingPaths"] >= 2
     if traces:
         assert data["rtlVectors"] >= sum(traces.values()) and data["rtlNetlists"] >= len(traces)
 
