@@ -6,6 +6,7 @@ import argparse
 import os
 from pathlib import Path
 import platform
+import re
 import shutil
 import subprocess
 import tarfile
@@ -17,7 +18,7 @@ WORK = ROOT / ".work"
 GROUPS = {
     "ngspice": ("ngspice",),
     "formal": ("sby", "eqy"),
-    "sta": ("tcl", "cudd", "swig", "eigen", "opensta"),
+    "sta": ("tcl", "cudd", "swig", "flex", "eigen", "opensta"),
     "openroad": ("openroad", "roadsta"),
 }
 
@@ -44,6 +45,25 @@ def extract(key: str, parent: Path) -> Path:
     if len(roots) != 1 or roots[0].is_symlink() or not roots[0].is_dir():
         raise SystemExit(f"Unexpected {key} archive structure")
     return roots[0]
+
+
+def opensta_revision(source: Path) -> str:
+    revision = PINS["opensta"][2].rsplit("/", 1)[1]
+    if not re.fullmatch("[0-9a-f]{40}", revision) or source.name != "OpenSTA-" + revision:
+        raise SystemExit("OpenSTA archive does not match the pinned commit")
+    return revision
+
+
+def sta_cmake_module(base: Path, revision: str) -> Path:
+    # Upstream's CMake module walks past the extracted sources into the
+    # caller's .git directory even with GIT_CEILING_DIRECTORIES set.
+    modules = directory(base / "modules")
+    (modules / "GetGitRevisionDescription.cmake").write_text(
+        "function(get_git_head_revision ref hash)\n"
+        '  set(${ref} "archive" PARENT_SCOPE)\n'
+        '  set(${hash} "' + revision + '" PARENT_SCOPE)\n'
+        "endfunction()\n", encoding="ascii")
+    return modules
 
 
 def main():
@@ -96,6 +116,8 @@ def main():
     with tempfile.TemporaryDirectory(dir=temp, prefix="sources-") as raw:
         base = Path(raw)
         sources = {key: extract(key, base) for key in packages if key != bazel_id}
+        if "opensta" in sources:
+            revision = opensta_revision(sources["opensta"])
         if args.check_only:
             print("Verified source archives", *sources)
             return
@@ -114,6 +136,12 @@ def main():
             autotools(sources["tcl"] / "unix", "--disable-shared", "--enable-threads", "CFLAGS=-O1 -fPIC")
             autotools(sources["cudd"], "CFLAGS=-O1 -fPIC")
             autotools(sources["swig"], "--without-alllang")
+            # Build the generator together with its matching C++ interface.
+            run(sources["flex"], "./configure", f"--prefix={prefix}", "--disable-shared", "--disable-nls")
+            run(sources["flex"], "make", "-j1", "-C", "src", "install")
+            run(base, binaries / "flex", "--version")
+            if not (prefix / "include/FlexLexer.h").is_file():
+                raise SystemExit("Flex installation is missing its C++ header")
             run(base, "cmake", "-S", sources["eigen"], "-B", "headers", "-G", "Ninja",
                 f"-DCMAKE_INSTALL_PREFIX={prefix}", "-DBUILD_TESTING=OFF", "-DEIGEN_BUILD_DOC=OFF",
                 "-DEIGEN_BUILD_TESTING=OFF", "-DEIGEN_BUILD_BLAS=OFF", "-DEIGEN_BUILD_LAPACK=OFF")
@@ -122,12 +150,22 @@ def main():
             run(base, "cmake", "-S", sources["opensta"], "-B", "sta-build", "-G", "Ninja",
                 "-DCMAKE_BUILD_TYPE=Release", "-DCMAKE_CXX_FLAGS_RELEASE=-O1 -DNDEBUG",
                 f"-DCMAKE_INSTALL_PREFIX={prefix}", f"-DCMAKE_PREFIX_PATH={prefix}",
+                f"-DCMAKE_MODULE_PATH={sta_cmake_module(base, revision)}",
+                f"-DFLEX_EXECUTABLE={binaries}/flex", f"-DFLEX_INCLUDE_DIR={prefix}/include",
                 f"-DTCL_HEADER={prefix}/include/tcl.h", f"-DTCL_LIBRARY={prefix}/lib/libtcl8.6.a",
                 f"-DCUDD_DIR={prefix}", "-DBUILD_TESTS=OFF", "-DFETCHCONTENT_FULLY_DISCONNECTED=ON",
                 f"-DCMAKE_EXE_LINKER_FLAGS={flags}")
             run(base, "cmake", "--build", "sta-build", "--parallel", "1")
-            install(base / "sta-build/sta", "sta")
-            run(base, "sta", "-version")
+            sta = base / "sta-build/sta"
+            probe = base / "revision.tcl"
+            probe.write_text("puts [sta::git_sha1]\n", encoding="ascii")
+            reported = subprocess.check_output([sta, "-no_init", "-no_splash", "-exit", probe],
+                                               cwd=base, env=env, text=True, timeout=30).strip()
+            if reported != revision:
+                raise SystemExit(f"Unexpected OpenSTA revision {reported!r}, expected {revision}")
+            print(f"Verified OpenSTA commit {revision}")
+            install(sta, "sta")
+            run(base, binaries / "sta", "-version")
         if "openroad" in sources:
             road = sources["openroad"]
             # The submodule is absent from GitHub source archives.

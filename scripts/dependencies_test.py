@@ -12,6 +12,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import build_engines
 import digital_tools as suite
 import fetch
 
@@ -44,6 +45,17 @@ class DependencyTest(unittest.TestCase):
                     json.dumps({"a": [PIN[0], PIN[1][:-1], URL]}), '[]']:
             with self.assertRaises(SystemExit):
                 fetch.read_pins(raw)
+
+    def test_opensta_inputs(self):
+        rev = fetch.PINS["opensta"][2].rsplit("/", 1)[1]
+        source = self.area / ("OpenSTA-" + rev)
+        source.mkdir()
+        self.assertIn("flex", build_engines.GROUPS["sta"])
+        self.assertIn("flex", fetch.PINS)
+        self.assertEqual(build_engines.opensta_revision(source), rev)
+        for directory in ("OpenSTA", "OpenSTA-" + "0"*40, "OpenSTA-" + rev[:8]):
+            with self.assertRaises(SystemExit):
+                build_engines.opensta_revision(self.area / directory)
 
     def test_offline_integrity(self):
         with patch.object(fetch, "ROOT", self.area), patch.object(fetch, "PINS", {"sample": PIN}):

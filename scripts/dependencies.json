@@ -24,6 +24,11 @@
     "2ed809844519f150da18195aeb9b833e0dd7c9a940a7ac7528a3996a9a2a870f",
     "https://codeload.github.com/The-OpenROAD-Project/OpenSTA/tar.gz/a259399c861a807c2592f7097eafdc45338e234f"
   ],
+  "flex": [
+    ".work/downloads/flex-2.6.4.tar.gz",
+    "e87aae032bf07c26f85ac0ed3250998c37621d95f8bd748b31f15b33c45ee995",
+    "https://github.com/westes/flex/releases/download/v2.6.4/flex-2.6.4.tar.gz"
+  ],
   "swig": [
     ".work/downloads/swig.tar.gz",
     "7fec50b27deddab5455a9633780b6341eddfb96215a7619e93a76eb27178f653",

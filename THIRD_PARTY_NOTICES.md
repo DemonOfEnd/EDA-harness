@@ -48,7 +48,7 @@
 
 - JDK 17 предоставляется оператором, условия определяет поставщик JDK. Для компиляции применяется Kotlin 2.2.21 (Apache-2.0).
 - JUnit Jupiter 5.13.4 использует EPL-2.0, Kotest Property 5.9.1 — Apache-2.0. Измерения используют JMH 1.37 под GPL-2.0 с Classpath Exception, jopt-simple 5.0.4 под MIT и Apache Commons Math 3.6.1 под Apache-2.0.
-- Для локальной сборки OpenSTA закреплены Tcl 8.6.18 с условиями Tcl, CUDD 3.0.0 под BSD-3-Clause, Eigen 5.0.1 с основными условиями MPL-2.0 и исключениями из `COPYING.README`, SWIG 4.5.1 с условиями из `LICENSE`, `LICENSE-GPL` и `LICENSE-UNIVERSITIES`. Отдельно закреплён архив GoogleTest 1.18.0 (BSD-3-Clause).
+- Для локальной сборки OpenSTA закреплены Tcl 8.6.18 с условиями Tcl, CUDD 3.0.0 под BSD-3-Clause, Eigen 5.0.1 с основными условиями MPL-2.0 и исключениями из `COPYING.README`, SWIG 4.5.1 с условиями из `LICENSE`, `LICENSE-GPL` и `LICENSE-UNIVERSITIES`. Для сканеров используется [Flex 2.6.4](https://github.com/westes/flex/releases/tag/v2.6.4) с условиями [COPYING](https://github.com/westes/flex/blob/v2.6.4/COPYING) и отдельным уведомлением в [FlexLexer.h](https://github.com/westes/flex/blob/v2.6.4/src/FlexLexer.h). Отдельно закреплён архив GoogleTest 1.18.0 (BSD-3-Clause).
 - Для OpenROAD предусмотрена сборка Bazel 9.3.2 (Apache-2.0). Входы сборки самого OpenROAD задаются также его файлами Bazel. Уведомления для этих компонентов проверяются в соответствующих исходных дистрибутивах.
 
 Инструкции по выбору комплектов и повторной проверке приведены в [руководстве по движкам](docs/operations/engines.md).
