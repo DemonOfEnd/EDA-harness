@@ -15,7 +15,7 @@ class Experiments(
     private fun environment(token: Cancellation): Map<String, String> = repo.workspace.transient { dir ->
         val values = sortedMapOf("electric" to ELECTRIC_SHA, "policy" to policy.hash(),
             "technology" to Canonical.hash(TechnologyIR()), "corners" to Canonical.hash(LevelOne.corners),
-            "measurement" to "gray-50ps-pvt-1", "rtlModel" to "msb-first-case-v1",
+            "measurement" to TransientTrace.VERSION, "rtlModel" to "msb-first-case-v1",
             "formalModel" to Verilog.MODEL, "switchTrace" to SwitchTrace.VERSION,
             "java" to System.getProperty("java.runtime.version"))
         for ((name, arg) in mapOf("iverilog" to "-V", "vvp" to "-V", "yosys" to "-V", "ngspice" to "-v")) {
@@ -26,7 +26,7 @@ class Experiments(
         values
     }
 
-    private fun cached(project: String, key: String, intent: Intent, base: Revision): MeasuredDesign? {
+    private fun cached(project: String, key: String, intent: Intent, base: Revision, token: Cancellation): MeasuredDesign? {
         val existing = repo.db.read { c ->
             c.one("SELECT revision,proof,result FROM experiments WHERE project=? AND cache_key=?", project,key) {
                 Triple(it.getString(1), it.getString(2), it.getString(3))
@@ -44,6 +44,14 @@ class Experiments(
         }
         candidate.artifacts.forEach { repo.cas.verify(it.blob) }
         ev.checks.flatMap { it.artifacts }.distinctBy { it.blob }.forEach { repo.cas.verify(it.blob) }
+        if (measurement.metrics != null) {
+            val circuit = domain.circuit(candidate)
+            val area = circuit.devices.sumOf { it.width.toLong() * it.length }.toDouble()
+            ensure(circuit == intent.build() && measurement.metrics.gateAreaLambda2 == area &&
+                TransientTrace.validPvt(repo.cas, ev.checks, circuit, intent.gate, token), Code.INTEGRITY) {
+                "Cache entry disagrees with transistor sizes or ngspice waveforms"
+            }
+        }
         return measurement
     }
 
@@ -99,7 +107,7 @@ class Experiments(
                 search.skipGeometry(intent)
                 continue
             }
-            val sample = cached(ctx.project,key,intent,base)?.also { hits++ } ?: measure(ctx,key,intent,base,count == 0)
+            val sample = cached(ctx.project,key,intent,base,ctx.token)?.also { hits++ } ?: measure(ctx,key,intent,base,count == 0)
             if (count == 0 && sample.metrics == null) fail(Code.VERIFICATION_FAILED, "Baseline failed independent checks",
                 buildJsonObject { put("proof", sample.proof) })
             search.accept(sample)

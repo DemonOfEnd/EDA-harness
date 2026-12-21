@@ -6,7 +6,7 @@ import eh.storage.*
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.*
 import java.nio.file.Files
-import java.nio.file.Path
+import java.io.InputStream
 import kotlin.math.abs
 
 @Serializable
@@ -73,11 +73,11 @@ class Timing(private val repo: Repository, private val runner: ProcessRunner, pr
         }
     }
 
-    private fun extract(trace: Path, corner: Corner, seq: List<Int>, gate: CellFunction): List<Transition> {
+    private fun extract(trace: InputStream, corner: Corner, seq: List<Int>, gate: CellFunction): List<Transition> {
         val separator = Regex("\\s+")
         val results = mutableListOf<Transition>()
         val thresholds = listOf(.2,.5,.8)
-        Files.newBufferedReader(trace).use { r ->
+        trace.bufferedReader().use { r ->
             r.readLine()
             fun row() = r.readLine()?.trim()?.split(separator)?.map { it.toDouble() }
             var prev = row() ?: fail(Code.ENGINE_ERROR,"Empty timing trace")
@@ -139,6 +139,7 @@ class Timing(private val repo: Repository, private val runner: ProcessRunner, pr
         val config = buildJsonObject {
             put("method","measured worst single-input arcs, scalar Liberty")
             put("ngspice",spiceVersion)
+            put("traceContract",TransientTrace.VERSION)
             put("corners",LevelOne.corners.size)
             put("directedEdges",sequence.size-1)
             put("periodPs",1000)
@@ -161,12 +162,11 @@ class Timing(private val repo: Repository, private val runner: ProcessRunner, pr
             val id = "timing-${corner.id}"
             source("$id.cir",deck.source,"experiment")
             val run = runner.run(spice,listOf("-n","-b","$id.cir"),dir,demand,token)
-            files += Artifact("$id.log",repo.cas.put(run.log),"text/plain","evidence")
             val trace = dir.resolve("trace.dat")
-            if (Files.isRegularFile(trace)) files += Artifact("$id.dat",repo.cas.put(trace),"text/plain","waveform")
-            val result = LevelOne.analyze(run.log,run.exit == 0 && LevelOne.traceComplete(run.log,trace,deck),deck,corner)
+            val result = TransientTrace.record(repo.cas, files, id, deck, corner, token, run, trace)
             if (result.status != Outcome.PASS) return@transient done(result.status,"$id ${result.message}")
-            try { records += extract(trace,corner,sequence,gate) }
+            val waveform = files.single { it.name == "$id.dat" }.blob
+            try { records += repo.cas.read(waveform) { extract(it,corner,sequence,gate) } }
             catch (e: HarnessFailure) {
                 if (e.code == Code.VERIFICATION_FAILED) return@transient done(Outcome.FAIL,e.message)
                 throw e

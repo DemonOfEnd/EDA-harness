@@ -6,8 +6,6 @@ import eh.storage.*
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.*
 import java.nio.file.Files
-import java.nio.file.Path
-import kotlin.math.abs
 
 @Serializable
 data class Corner(val id: String, val vdd: Double, val tempC: Int, val kpPercent: Int) {
@@ -25,9 +23,10 @@ object LevelOne {
     val corners = listOf(nominal, slow, fast)
 
     internal data class Sample(val key: String, val high: Boolean, val vector: Int, val output: String)
-    internal data class Crossing(val key: String, val number: Int, val rising: Boolean)
+    internal data class Crossing(val key: String, val number: Int, val rising: Boolean, val output: Int)
     internal data class Deck(val source: String, val samples: List<Sample>, val changes: List<Crossing>,
-                             val endNs: Int, val columns: Int)
+                             val endNs: Int, val columns: List<String>, val inputs: Int,
+                             val sequence: List<Int>, val vdd: Double)
 
     /** Only internally generated element numbers, node indices and validated numeric values enter SPICE. */
     internal fun deck(c: Circuit, gate: CellFunction, corner: Corner,
@@ -41,6 +40,7 @@ object LevelOne {
         val changes = mutableListOf<Crossing>()
         val endNs = sequence.size * 5
         val vdd = corner.vdd
+        val columns = listOf("time") + (gate.inputs + gate.outputs).map { "v(${node(it)})" } + "i(vsrc)"
         val source = buildString {
             appendLine("* Engineering Harness educational CMOS 200nm/lambda | ${corner.id}")
             appendLine(".temp ${corner.tempC}")
@@ -74,7 +74,7 @@ object LevelOne {
                     samples += sample
                     appendLine(".measure tran ${sample.key} FIND v(${node(name)}) AT=${5*i + 4}n")
                     if (i > 0 && gate.expected(sequence[i-1])[j] != gate.expected(vector)[j]) {
-                        val change = Crossing("ts_${changes.size}", i, high)
+                        val change = Crossing("ts_${changes.size}", i, high, j)
                         changes += change
                         val direction = if (high) "RISE" else "FALL"
                         appendLine(".measure tran ${change.key} WHEN v(${node(name)})=${vdd/2} $direction=1 TD=${5*i}n")
@@ -83,41 +83,27 @@ object LevelOne {
             }
             appendLine(".measure tran iavg AVG i(vsrc) FROM=5n TO=${endNs}n")
             appendLine(".control")
+            appendLine("set measureprec=14")
+            appendLine("set numdgt=16")
             appendLine("run")
             appendLine("set wr_vecnames")
             appendLine("set wr_singlescale")
-            appendLine("wrdata trace.dat " + (gate.inputs + gate.outputs).joinToString(" ") { "v(${node(it)})" } + " i(vsrc)")
+            appendLine("wrdata trace.dat " + columns.drop(1).joinToString(" "))
             appendLine("quit")
             appendLine(".endc")
             appendLine(".end")
         }
-        return Deck(source, samples, changes, endNs, 2 + gate.inputs.size + gate.outputs.size)
+        return Deck(source, samples, changes, endNs, columns, gate.inputs.size, sequence, vdd)
     }
 
     private val measurement = Regex("""(?m)^\s*((?:vo_\d+_\d+|ts_\d+|iavg))\s*=\s*(\S+)""")
-    private val rowPattern = Regex("""No\. of Data Rows\s*:\s*(\d+)""")
-
-    /** Require positive evidence in the transient report and the independent tabular output. */
-    internal fun traceComplete(log: String, trace: Path, deck: Deck): Boolean {
-        val expected = rowPattern.findAll(log).singleOrNull()?.groupValues?.get(1)?.toIntOrNull() ?: return false
-        if (expected !in 100..500000 || !Files.isRegularFile(trace) || Files.size(trace) !in 128L..(48 * MIB)) return false
-        var rows = 0
-        var time = -1.0
-        Files.newBufferedReader(trace).use { r ->
-            val separator = Regex("\\s+")
-            val header = r.readLine()?.trim()?.split(separator) ?: return false
-            if (header.size != deck.columns || header.first() != "time" || header.last() != "i(vsrc)") return false
-            while (true) {
-                val line = r.readLine() ?: break
-                val values = line.trim().split(separator)
-                if (values.size != deck.columns || values.any { it.toDoubleOrNull()?.isFinite() != true }) return false
-                val next = values[0].toDouble()
-                if (next < time || (rows == 0 && next != 0.0)) return false
-                time = next
-                rows++
-            }
+    internal fun readings(log: String): Map<String,Double>? {
+        val values = mutableMapOf<String, Double>()
+        for (m in measurement.findAll(log)) {
+            val value = m.groupValues[2].toDoubleOrNull()?.takeIf { it.isFinite() } ?: return null
+            if (values.put(m.groupValues[1], value) != null) return null
         }
-        return rows == expected && abs(time - deck.endNs * 1e-9) < 1e-15
+        return values
     }
 
     internal data class Result(val status: Outcome, val message: String, val values: Map<String, Quantity> = emptyMap())
@@ -128,11 +114,7 @@ object LevelOne {
             "Measurements for Transient Analysis" !in log || "simulation(s) aborted" in log) {
             return error("Incomplete transient analysis or waveform")
         }
-        val values = mutableMapOf<String, Double>()
-        for (m in measurement.findAll(log)) {
-            val value = m.groupValues[2].toDoubleOrNull()?.takeIf { it.isFinite() } ?: return error("Invalid measurement")
-            if (values.put(m.groupValues[1], value) != null) return error("Repeated measurement")
-        }
+        val values = readings(log) ?: return error("Invalid or repeated measurement")
         var worstMargin = Double.POSITIVE_INFINITY
         for (s in deck.samples) {
             val value = values[s.key] ?: return error("Missing output sample ${s.key}")
@@ -171,21 +153,21 @@ class Analog(private val repo: Repository, private val runner: ProcessRunner, pr
         for (corner in corners) {
             token.check()
             val id = corner.id
-            if (corner == LevelOne.nominal && typical != null && typical.status == Outcome.PASS && typical.version == version) {
+            val deck = LevelOne.deck(circuit, gate, corner)
+            if (acrossCorners && corner == LevelOne.nominal && typical?.name == "transient" &&
+                typical.status == Outcome.PASS && typical.version == version &&
+                typical.configuration["traceContract"] == JsonPrimitive(TransientTrace.VERSION)) {
                 files += typical.artifacts
-                results[id] = LevelOne.Result(typical.status, typical.observation, typical.measurements)
+                results[id] = TransientTrace.replay(repo.cas, files, id, deck, corner, token)
                 continue
             }
-            val deck = LevelOne.deck(circuit, gate, corner)
             val result = repo.workspace.transient { dir ->
                 val source = dir.resolve("stimulus.cir")
                 val trace = dir.resolve("trace.dat")
                 Files.writeString(source, deck.source)
                 files += Artifact("$id.cir", repo.cas.put(deck.source), "text/plain", "experiment")
                 val run = runner.run(engine, listOf("-n","-b","stimulus.cir"), dir, Resources(1,256,64,2), token)
-                files += Artifact("$id.log", repo.cas.put(run.log), "text/plain", "evidence")
-                if (Files.isRegularFile(trace)) files += Artifact("$id.dat", repo.cas.put(trace), "text/plain", "waveform")
-                LevelOne.analyze(run.log, run.exit == 0 && LevelOne.traceComplete(run.log, trace, deck), deck, corner)
+                TransientTrace.record(repo.cas, files, id, deck, corner, token, run, trace)
             }
             results[id] = result
         }
@@ -205,6 +187,7 @@ class Analog(private val repo: Repository, private val runner: ProcessRunner, pr
         }
         return Check(name, status, "ngspice", version, buildJsonObject {
             put("corners", Canonical.codec.encodeToJsonElement(kotlinx.serialization.builtins.ListSerializer(Corner.serializer()), corners))
+            put("traceContract", TransientTrace.VERSION)
             put("technology", "educational-mocmos/9.08-level1-v1")
             put("inputs", "cyclic reflected Gray code, 5 ns per vector, 50 ps slew")
             put("delay", "maximum observed 50% to 50% delay, not all arcs")
