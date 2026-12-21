@@ -9,6 +9,7 @@ import tempfile
 
 from protocol_test import Client, ROOT
 from tasks_test import wait
+from verify_store import inspect_store
 
 
 def page(c, project, **selector):
@@ -76,6 +77,8 @@ def run(work):
     with Client(work, ["--read-only"]) as c:
         verify(c, p, result["report"])
         assert c.call("project_state", project=p)["head"]["revision"] == rev
+    stats = inspect_store(work)
+    assert stats["experimentReports"] == 1 and stats["experimentTrials"] == 2, stats
 
 
 if __name__ == "__main__":

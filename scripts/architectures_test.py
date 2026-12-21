@@ -10,6 +10,7 @@ import tempfile
 
 from protocol_test import Client, ROOT
 from tasks_test import wait
+from verify_store import inspect_store
 
 
 def run(work):
@@ -74,6 +75,8 @@ def run(work):
             inspected = c.call("design_inspect", project=project)
             assert inspected["intent"]["hierarchical"] == hierarchical and inspected["intent"]["topology"] == new_topology
             print(gate, "report", result["report"], "Pareto", report["pareto"], "edited", new_topology, flush=True)
+    stats = inspect_store(work)
+    assert stats["experimentReports"] == 4 and stats["experimentTrials"] == 12 and stats["measurements"] == 6, stats
 
 
 if __name__ == "__main__":

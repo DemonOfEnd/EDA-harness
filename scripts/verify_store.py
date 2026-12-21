@@ -18,10 +18,10 @@ import re
 import sqlite3
 
 if __package__:
-    from .eh_audit import (HASH, audit_analog, audit_measurement, audit_physical, audit_rtl, audit_thermal,
+    from .eh_audit import (HASH, audit_analog, audit_experiment, audit_measurement, audit_physical, audit_rtl, audit_thermal,
                            decode, digest, encode, engine_json, require)
 else:
-    from eh_audit import (HASH, audit_analog, audit_measurement, audit_physical, audit_rtl, audit_thermal,
+    from eh_audit import (HASH, audit_analog, audit_experiment, audit_measurement, audit_physical, audit_rtl, audit_thermal,
                            decode, digest, encode, engine_json, require)
 
 MODES = ("QUICK", "STANDARD", "RESEARCH", "SIGN_OFF")
@@ -429,6 +429,50 @@ class Inspector:
             require(expected == length and previous == head, f"broken head for {project}")
             self.heads[project] = head
 
+    def review_experiment(self, project, report):
+        baseline = report["plan"]["baseline"]
+        env = report["environment"]
+        require(self.db.execute("SELECT 1 FROM revisions WHERE project=? AND hash=?", (project, baseline)).fetchone(),
+                "experiment does not reference a published baseline")
+        base = self.read(baseline)
+        require(base["domain"] == "vlsi" and base["technology"]["manifest"] == env["technology"],
+                "inconsistent experiment technology")
+        layout = any(a["name"] == "layout.jelib" for a in base["artifacts"])
+        environment = digest(env)
+
+        def validate(index, sample):
+            h = digest(sample)
+            require(self.db.execute("SELECT 1 FROM refs WHERE project=? AND name='measurement' AND hash=? AND owner=?",
+                                    (project, h, h)).fetchone(), "trial does not reference a retained measurement")
+            key = digest(["eh-measure-1", environment, baseline, digest(sample["intent"])])
+            row = self.db.execute("SELECT result FROM experiments WHERE project=? AND cache_key=?",
+                                  (project, key)).fetchone()
+            require(row, "trial incompatible with the experiment cache key")
+            # Two concurrent measurements may record different engine logs for the same design.
+            if row[0] != h:
+                other = self.read(row[0])
+                require(other["intent"] == sample["intent"] and other.get("metrics") == sample.get("metrics"),
+                        "concurrent measurement contradicts cached result")
+            trial = self.read(sample["revision"])
+            proof = self.read(sample["proof"])
+            require((not index or trial.get("parent") == baseline) and trial["project"] == project and
+                    trial["technology"] == base["technology"] and proof["policyHash"] == env["policy"] and
+                    proof["revision"] == sample["revision"], "trial has unrelated proof or revision")
+            checks = {c["name"]: c for c in proof["checks"]}
+            pvt = checks["pvt"]["configuration"]
+            require(env["corners"] == digest(pvt["corners"]) and
+                    env["measurement"] == pvt.get("traceContract", "gray-50ps-pvt-1") and
+                    all(env[tool+".version"] == checks[name]["version"] for tool,name in
+                        (("ngspice","pvt"), ("iverilog","simulation"), ("yosys","equivalence"))),
+                    "experiment does not match the PVT tuple or tools")
+            verified = self.db.execute("SELECT accepted FROM proofs WHERE project=? AND hash=? AND revision=?",
+                                       (project, sample["proof"], sample["revision"])).fetchone()
+            require(verified and all(v["status"] in ("PASS", "FAIL") for v in checks.values()),
+                    "missing or inconclusive candidate verification")
+            audit_measurement(sample, proof, self.raw, verified[0])
+
+        return audit_experiment(report, layout, validate)
+
     def run(self, minimum):
         self.db.execute("PRAGMA query_only=ON")
         self.db.execute("PRAGMA trusted_schema=OFF")
@@ -472,6 +516,11 @@ class Inspector:
                 (project, measurement, measurement)).fetchone(), f"experiment input mismatch at {measurement}")
             audit_measurement(data, self.read(proof), self.raw, row[0])
             self.stats["measurements"] += 1
+        for project, h in self.db.execute("SELECT project,hash FROM refs WHERE name='experiment' AND owner=hash"):
+            require(self.db.execute("SELECT 1 FROM audit WHERE project=? AND action='experiment' AND subject=?",
+                                    (project, h)).fetchone(), "missing experiment audit record")
+            self.stats["experimentTrials"] += self.review_experiment(project, self.read(h))
+            self.stats["experimentReports"] += 1
         return dict(self.stats, outcomes=dict(self.outcomes), heads=self.heads, auditTip=last)
 
 
