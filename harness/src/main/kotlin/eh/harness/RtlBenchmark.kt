@@ -16,6 +16,7 @@ internal class RtlBenchmark(
 ) {
     private val cas = repo.cas
     private val budget = Resources(1,384,96,4)
+    private val stimuli = cas.text(input.artifact("${suite.prefix}.in").blob).trimEnd().lines()
     private val expected = cas.text(input.artifact("${suite.prefix}.out").blob).trimEnd().lines()
     private fun program(name: String) = runner.tools.find(name) ?: fail(Code.UNSUPPORTED,"Missing $name")
     private fun put(dir: Path, file: Artifact, name: String = file.name) {
@@ -57,6 +58,9 @@ internal class RtlBenchmark(
                 val run = listOf("-n","sim")
                 val config = buildJsonObject {
                     put("runtime",runVersion)
+                    put("traceContract",RtlTrace.VERSION)
+                    put("driver",input.artifact("tb.sv").blob.hash)
+                    put("stimulus",input.artifact("${suite.prefix}.in").blob.hash)
                     put("compile",json(compile))
                     put("run",json(run))
                     put("oracle",input.artifact("${suite.prefix}.out").blob.hash)
@@ -79,7 +83,7 @@ internal class RtlBenchmark(
                 val waveform = collect(dir,"trace.vcd","waveform")
                 if (waveform != null) files += waveform
                 if (result.exit != 0 || waveform == null) return@transient report(Outcome.ERROR,"Runtime failed or waveform missing")
-                val trace = RtlTrace.verify(expected,result.log,cas.text(waveform.blob))
+                val trace = RtlTrace.verify(stimuli,expected,result.log,cas.text(waveform.blob))
                 report(trace.status,trace.message)
             }
         } catch (e: HarnessFailure) { incident(name,"iverilog",e,version) }
