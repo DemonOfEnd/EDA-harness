@@ -9,6 +9,7 @@ import tempfile
 
 from protocol_test import Client, ROOT
 from tasks_test import wait
+from verify_store import inspect_store
 
 
 def run(work):
@@ -53,6 +54,26 @@ def run(work):
         assert all(final["checks"][name]["status"] == "PASS" for name in final["required"])
         assert c.call("project_state", project=p)["head"]["revision"] == rev
         print("Internal SIGN_OFF on the immutable INV", final["proof"], final["checks"]["timing"], flush=True)
+
+        # The long-channel device is outside the layout generator profile. Timing still runs on the schematic.
+        late = "late"
+        c.call("project_open", project=late)
+        slow = c.call("design_create", project=late, name="slow", gate="INV",
+                      nWidth=1, pWidth=2, length=14, idempotencyKey="slow")
+        base = slow["publication"]["revision"]
+        denied = c.call("verify", project=late, revision=base, mode="SIGN_OFF")
+        timing = denied["checks"]["timing"]
+        assert not denied["accepted"] and timing["status"] == "FAIL", denied
+        missing = {name for name, check in denied["checks"].items() if check["status"] == "NOT_RUN"}
+        assert missing == {"layout-drc", "gds-roundtrip", "ncc"}
+        assert all(check["status"] == "PASS" for name, check in denied["checks"].items()
+                   if name not in missing | {"timing"})
+        assert timing["measurements"]["maxDelay"]["value"] > 800 and timing["measurements"]["slack"]["value"] < 0
+        assert "Negative setup slack" in timing["findings"][0]["message"]
+        assert c.call("project_state", project=late)["head"]["revision"] == base
+        print("Late inverter correctly rejected", timing["measurements"], flush=True)
+    stats = inspect_store(work)
+    assert stats["cmosTimingPaths"] == 2 and stats["cmosTransitions"] == 12, stats
 
 
 if __name__ == "__main__":

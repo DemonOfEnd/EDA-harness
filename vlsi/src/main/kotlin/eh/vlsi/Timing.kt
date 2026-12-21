@@ -140,6 +140,7 @@ class Timing(private val repo: Repository, private val runner: ProcessRunner, pr
             put("method","measured worst single-input arcs, scalar Liberty")
             put("ngspice",spiceVersion)
             put("traceContract",TransientTrace.VERSION)
+            put("pathContract",CellTimingReport.VERSION)
             put("corners",LevelOne.corners.size)
             put("directedEdges",sequence.size-1)
             put("periodPs",1000)
@@ -202,15 +203,16 @@ class Timing(private val repo: Repository, private val runner: ProcessRunner, pr
         }
         source("timing.tcl",driver,"experiment")
         val run = runner.run(sta,listOf("-no_init","-no_splash","-exit","timing.tcl"),dir,demand,token)
-        files += Artifact("timing.log",repo.cas.put(run.log),"text/plain","evidence")
-        val log = run.log
-        val slack = Regex("""(?m)^worst slack max\s+(\S+)""").findAll(log).singleOrNull()?.groupValues?.get(1)?.toDoubleOrNull()
-        if (run.exit != 0 || slack == null || !slack.isFinite() || "EH_STA_DONE" !in log || "Error:" in log || "Warning:" in log ||
-            log.lineSequence().count { "cell0/" in it && "(EH_MEASURED)" in it } != pairs.size ||
-            log.lineSequence().count { "slack (" in it } != pairs.size) return@transient done(Outcome.ERROR,"Missing timing paths or diagnostics")
+        val report = repo.cas.put(run.log)
+        files += Artifact("timing.log",report,"text/plain","evidence")
+        if (run.exit != 0) return@transient done(Outcome.ERROR,"OpenSTA exit ${run.exit}")
+        val slack = CellTimingReport.slack(repo.cas.text(report), records)
+            ?: return@transient done(Outcome.ERROR,"Incomplete or contradictory timing paths")
         val worst = records.maxOf { it.delayPs }
-        if (abs(slack * 1000 - (800 - worst)) > .01) return@transient done(Outcome.ERROR,"Slack differs from the independent arc budget")
         val values = mapOf("slack" to Quantity(slack*1000,"ps"), "maxDelay" to Quantity(worst,"ps"))
-        done(if (slack >= 0) Outcome.PASS else Outcome.FAIL, "${pairs.size} paths, ${records.size} measured transitions across three corners", values)
+        val count = if (pairs.size == 1) "1 path" else "${pairs.size} paths"
+        val coverage = "$count, ${records.size} measured transitions across three corners"
+        if (slack >= 0) done(Outcome.PASS, coverage, values)
+        else done(Outcome.FAIL, "Negative setup slack ${slack*1000} ps, maximum delay $worst ps exceeds 800 ps. $coverage", values)
     }
 }

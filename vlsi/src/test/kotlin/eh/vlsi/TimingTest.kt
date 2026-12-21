@@ -38,7 +38,37 @@ class TimingTest {
                     assertEquals(3,records.map { it.corner }.distinct().size)
                     assertEquals(gate.inputs.toSet(),records.map { it.input }.toSet())
                     assertEquals(gate.outputs.toSet(),records.map { it.output }.toSet())
+                    val log = repo.cas.text(check.artifacts.single { it.name == "timing.log" }.blob)
+                    assertEquals(check.measurements.getValue("slack").value, CellTimingReport.slack(log,records)!! * 1000)
+                    val first = records.first()
+                    val variants = listOf(
+                        "0.100000    0.100000" to "0.110000    0.100000",
+                        "Startpoint: ${first.input} " to "Startpoint: other ",
+                        "Endpoint: ${first.output} " to "Endpoint: other ",
+                        "cell0/${first.output} " to "cell0/other ",
+                        "0.900000   data required time" to "0.920000   data required time",
+                        "clock reconvergence pessimism" to "clock uncertainty",
+                        "input external delay" to "removed constraint",
+                        "slack (MET)" to "slack (VIOLATED)",
+                        "Path Type: max" to "Path Type: min",
+                        "EH_STA_DONE" to "EH_STA_DONE\nEH_STA_DONE"
+                    )
+                    for ((old, replacement) in variants) {
+                        val altered = log.replaceFirst(old, replacement)
+                        assertNotEquals(log, altered, old)
+                        assertNull(CellTimingReport.slack(altered, records), "$gate $old")
+                    }
+                    val invert = Regex("""[\^v](?= cell0/)""").replace(log) { if (it.value == "v") "^" else "v" }
+                    assertNull(CellTimingReport.slack(invert, records))
+                    assertNull(CellTimingReport.slack(log, records.filterNot { it.corner == "typical" }))
                 }
+                val slow = Intent("slow", Gate.INV, nWidth = 1, pWidth = 2, length = 14)
+                val late = timing.verify(slow.build(), Gate.INV)
+                assertEquals(Outcome.FAIL, late.status, late.observation + "\n" +
+                    late.artifacts.filter { it.name == "timing.log" }.joinToString { repo.cas.text(it.blob) })
+                assertTrue(late.measurements.getValue("slack").value < 0)
+                assertTrue("Negative setup slack" in late.findings.single().message)
+                assertTrue(late.measurements.getValue("maxDelay").value > 800)
                 val wrong = timing.verify(Intent("test",Gate.NAND2).build(),Gate.NOR2)
                 assertEquals(Outcome.FAIL,wrong.status)
             }

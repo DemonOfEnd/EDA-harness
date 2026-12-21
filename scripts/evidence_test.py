@@ -132,6 +132,12 @@ def verify(work, existing=False):
         reject(good, "timing", "timing.sdc", lambda b: b.replace(b"-period 1.0", b"-period 2.0"))
         reject(good, "timing", "timing.log", lambda b: b.replace(b"EH_STA_DONE", b""))
         reject(good, "timing", "timing.log", lambda b: b.replace(b"0.100000 ^ input", b"0.200000 ^ input"))
+        reject(good, "timing", "timing.log", lambda b: b.replace(b"clock reconvergence pessimism", b"clock uncertainty"))
+        reject(good, "timing", "timing.log", lambda b: b.replace(b"^ A (in)", b"v A (in)"))
+        reject(good, "timing", "timing.log", lambda b: b.replace(b"v Y (out)", b"^ Y (out)"))
+        reject(good, "timing", "timing.log", lambda b: b.replace(b"slack (MET)", b"slack (VIOLATED)"))
+        reject(good, "timing", "timing.log", lambda b: b.replace(b"Startpoint: A", b"Startpoint: B"))
+        reject(good, "timing", "timing.log", lambda b: b.replace(b"clock reference (rise edge)", b"clock inverted (fall edge)"))
         for name, metric, field, value in [
             ("area", "gateArea", "value", 12), ("transient","sampleMargin","value",1),
             ("pvt","delay","unit","ns"), ("pvt","averagePower","value",1),
@@ -147,7 +153,7 @@ def verify(work, existing=False):
                 attempts += 1
             else:
                 raise AssertionError(f"Undetected alteration of {name}.{metric}")
-        assert attempts == 52
+        assert attempts == 58
     assert inspect_store(work,"STANDARD") == before
     print(f"Verified SIGN_OFF and rejected {attempts} altered records without changing the store")
 

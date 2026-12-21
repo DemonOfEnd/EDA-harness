@@ -264,7 +264,8 @@ def audit_analog(evidence, raw, wave, logic, expected):
         path = walk(width, timing)
         corners = ["typical"] if name == "transient" else list(POINTS)
         if timing:
-            require(check["engine"] == "opensta" and cfg["ngspice"] and cfg["directedEdges"] == len(path)-1 and
+            require(cfg.get("pathContract") in (None, "opensta-scalar-paths-v1") and
+                    check["engine"] == "opensta" and cfg["ngspice"] and cfg["directedEdges"] == len(path)-1 and
                     cfg["periodPs"] == 1000 and cfg["inputDelayPs"] == cfg["outputDelayPs"] == 100 and
                     cfg["inputSlew20to80Ps"] == 30 and cfg["corners"] == 3 and cfg["parasitics"] is False,
                     "timing configuration mismatch")

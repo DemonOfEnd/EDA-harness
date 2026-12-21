@@ -71,15 +71,27 @@ def paths(log, pairs):
         budgets.append(budget)
         def compare(value, wanted):
             require(abs(float(value)-wanted) <= 1.1e-6, f"invalid timing path {pin} to {out}")
+        for title, increments in (("clock reference (rise edge)", [0, 1]), ("clock network delay (ideal)", [0, 0])):
+            values = re.findall(r"^[ \t]*(\S+)[ \t]+(\S+)[ \t]+" + re.escape(title) + r"$", report, re.M)
+            require(len(values) == 2, "wrong clock path")
+            for i, (delta, stamp) in enumerate(values):
+                compare(delta, increments[i])
+                compare(stamp, i)
+
         def row(description, increment, total):
-            measured, stamp = one(r"^[ \t]*(\S+)[ \t]+(\S+)[ \t]+(?:[\^v] )?" + re.escape(description) + r"$", report)
+            measured, stamp, edge = one(r"^[ \t]*(\S+)[ \t]+(\S+)[ \t]+(?:([\^v]) )?" +
+                                        re.escape(description) + r"$", report)
             compare(measured, increment)
             compare(stamp, total)
-        row("input external delay", 0.1, 0.1)
-        row(pin+" (in)", 0, 0.1)
-        row("cell0/"+out+" (EH_MEASURED)", delay, arrival)
-        row(out+" (out)", 0, arrival)
-        row("output external delay", -0.1, 0.9)
+            return edge
+        incoming = row("input external delay", 0.1, 0.1)
+        outgoing = row("cell0/"+out+" (EH_MEASURED)", delay, arrival)
+        require(incoming and incoming == row(pin+" (in)", 0, 0.1) and
+                outgoing and outgoing == row(out+" (out)", 0, arrival) and
+                any(t["inputRises"] == (incoming == "^") and t["outputRises"] == (outgoing == "^")
+                    for t in demand), "inconsistent transition polarity")
+        require(not row("clock reconvergence pessimism", 0, 1.0) and
+                not row("output external delay", -0.1, 0.9), "incorrect timing constraint direction")
         for label, wanted in (("data arrival time", [arrival, -arrival]), ("data required time", [0.9, 0.9])):
             times = re.findall(r"^[ \t]*(\S+)[ \t]+"+label+"$", report, re.M)
             require(len(times) == 2, "wrong arrival or required time count")
@@ -87,11 +99,11 @@ def paths(log, pairs):
                 compare(actual, stamp)
         reported, verdict = one(r"^[ \t]*(\S+)[ \t]+slack \((MET|VIOLATED)\)$", report)
         compare(reported, budget)
-        require((float(reported) >= 0) == (verdict == "MET"), "inconsistent path slack")
-        direction = one(r"([\^v]) cell0/"+re.escape(out)+r" \(EH_MEASURED\)$", report)
-        require(any(a["outputRises"] == (direction == "^") and abs(a["delayPs"]/1000-delay) <= 1.1e-6
+        require((float(reported) >= 0) == (verdict == "MET") == (budget >= 0), "inconsistent path slack")
+        require(any(a["outputRises"] == (outgoing == "^") and abs(a["delayPs"]/1000-delay) <= 1.1e-6
                     for a in demand), "path polarity unavailable for maximum delay")
-    require(budgets and math.isfinite(slack) and abs(slack-min(budgets)) <= 1.1e-6, "worst slack mismatch")
+    require(budgets and math.isfinite(slack) and (slack >= 0) == (min(budgets) >= 0) and
+            abs(slack-min(budgets)) <= 1.1e-6, "worst slack mismatch")
     return slack*1000
 
 
