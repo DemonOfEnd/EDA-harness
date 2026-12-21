@@ -2,7 +2,7 @@
 """Read-only, independent verifier for EH-JSON/1, the local CAS, evidence and publication history.
 
 No JVM or integration classes are imported. Run on a stopped workspace or a coherent copy.
-This verifies provenance, policy, evidence and CMOS digital traces. It does not execute EDA.
+This verifies provenance, policy, CMOS digital traces and thermal calculations. It does not execute EDA.
 """
 from __future__ import annotations
 
@@ -16,40 +16,13 @@ from pathlib import Path
 import re
 import sqlite3
 
-HASH = re.compile(r"[a-f0-9]{64}")
+if __package__:
+    from .eh_audit import HASH, audit_thermal, decode, digest, encode, engine_json, require
+else:
+    from eh_audit import HASH, audit_thermal, decode, digest, encode, engine_json, require
+
 MODES = ("QUICK", "STANDARD", "RESEARCH", "SIGN_OFF")
 OUTCOMES = {"PASS", "FAIL", "ERROR", "TIMEOUT", "UNSUPPORTED", "NOT_RUN"}
-
-
-def require(ok, message):
-    if not ok:
-        raise ValueError(message)
-
-
-def encode(value, depth=0):
-    require(depth <= 64, "excessive JSON depth")
-    if isinstance(value, dict):
-        order = sorted(value, key=lambda x: x.encode("utf-16-be"))
-        return "{" + ",".join(encode(k, depth+1) + ":" + encode(value[k], depth+1) for k in order) + "}"
-    if isinstance(value, list):
-        return "[" + ",".join(encode(x, depth+1) for x in value) + "]"
-    if isinstance(value, Decimal):
-        require(value.is_finite() and abs(value.as_tuple().exponent) <= 1024, "invalid decimal")
-        if value == 0:
-            return "0"
-        number = format(value, "f")
-        return number.rstrip("0").rstrip(".") if "." in number else number
-    return json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
-
-
-def digest(value):
-    return hashlib.sha256(encode(value).encode("utf-8")).hexdigest()
-
-
-def decode(raw):
-    obj = json.loads(raw, parse_float=Decimal)
-    require(encode(obj).encode() == raw, "noncanonical bytes, duplicate keys or invalid encoding")
-    return obj
 
 
 def policy_for(rev, mode):
@@ -87,15 +60,6 @@ def policy_for(rev, mode):
         required = {"routing", "timing"} if domain == "bench-physical" else {"rtl-sim", "mapped-sim", "synthesis"}
         rules = dict(version="vlsi-bench-1", trustedInputs="bundled-only")
     return dict(schema=1, mode=mode, required=sorted(required), rules=rules)
-
-
-def engine_json(raw):
-    """External JSON need not be canonical, but duplicate keys would make it ambiguous."""
-    def unique(items):
-        result = dict(items)
-        require(len(result) == len(items), "duplicate key in engine output")
-        return result
-    return json.loads(raw, object_pairs_hook=unique)
 
 
 def vcd_rows(trace, width_in, width_out):
@@ -383,6 +347,8 @@ class Inspector:
         require(actual == refs, f"proof owner or artifact mismatch at {h}")
         if rev["domain"] == "vlsi":
             self.stats.update(audit_cmos(ev, self.raw))
+        elif rev["domain"] == "thermal":
+            self.stats.update(audit_thermal(ev, self.raw))
         self.stats["proofs"] += 1
         self.stats["accepted" if ok else "rejected"] += 1
 
@@ -524,7 +490,7 @@ def main():
             project, value = expected.split("=", 1)
             require(value == summary["heads"].get(project), f"unexpected HEAD for {project}")
         print(json.dumps(summary, sort_keys=True))
-    except (ValueError, KeyError, TypeError, RecursionError, sqlite3.Error, OSError) as exc:
+    except (ValueError, KeyError, TypeError, ArithmeticError, IndexError, RecursionError, sqlite3.Error, OSError) as exc:
         raise SystemExit(f"verification failed: {exc}") from exc
 
 

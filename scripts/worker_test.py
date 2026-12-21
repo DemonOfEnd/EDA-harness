@@ -15,6 +15,7 @@ import time
 from exchange_init import create
 from protocol_test import APP, Client, ROOT
 from tasks_test import wait
+from verify_store import inspect_store
 
 
 def wire(value):
@@ -134,7 +135,10 @@ def run(root):
         assert (directory / f"{rid}.result").is_file()
         assert not (directory / f"{cancel_id}.result").exists()
         assert math.isclose(c.call("design_inspect", project=project)["temperatureK"]["die"], 305)
-        print("Two processes, crash recovery, idempotency, cancellation and both tamper checks passed. 310 K to 305 K.")
+    stats = inspect_store(state)
+    assert stats["thermalWorkerReceipts"] == stats["thermalReferences"] == 3, stats
+    assert stats["rejected"] == 1 and stats["accepted"] == 2, stats
+    print("Two processes, crash recovery, idempotency, cancellation, tamper checks and three receipts verified. 310 K to 305 K.")
 
 
 if __name__ == "__main__":

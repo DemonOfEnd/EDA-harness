@@ -62,6 +62,7 @@ jobs:
           python3 scripts/store_test.py
           python3 scripts/outcomes_test.py
           python3 scripts/thermal_test.py
+          python3 scripts/thermal_evidence_test.py
           python3 scripts/worker_test.py
 
       - name: Exercise CMOS, formal verification, optimization and benchmark RTL
