@@ -10,8 +10,10 @@ import json
 import re
 from pathlib import Path
 import sqlite3
+import struct
 import tempfile
 
+from layout_test import shifted
 from protocol_test import Client, ROOT
 from verify_store import Inspector, audit_cmos, inspect_store
 
@@ -57,14 +59,20 @@ def verify(work, existing=False):
         def reject(doc, name, filename, edit):
             nonlocal attempts
             evidence = copy.deepcopy(doc)
-            check, = [v for v in evidence["checks"] if v["name"] == name]
-            artifact, = [a for a in check["artifacts"] if a["name"] == filename]
-            old = inspector.raw(artifact["blob"]["hash"])
+            if name is None:
+                old = inspector.raw(evidence["inputs"][filename])
+            else:
+                check, = [v for v in evidence["checks"] if v["name"] == name]
+                artifact, = [a for a in check["artifacts"] if a["name"] == filename]
+                old = inspector.raw(artifact["blob"]["hash"])
             new = edit(old)
             assert old != new, (name, filename)
             # The replacement is self-consistent by length and digest. Only its meaning is wrong.
             key = hashlib.sha256(new).hexdigest()
-            artifact["blob"] = dict(hash=key, bytes=len(new))
+            if name is None:
+                evidence["inputs"][filename] = key
+            else:
+                artifact["blob"] = dict(hash=key, bytes=len(new))
             try:
                 audit_cmos(evidence, lambda h: new if h == key else inspector.raw(h))
             except ValueError:
@@ -154,6 +162,69 @@ def verify(work, existing=False):
             else:
                 raise AssertionError(f"Undetected alteration of {name}.{metric}")
         assert attempts == 58
+
+        def layer(b, target=None):
+            index = b.index(b"\x00\x04\x08\x00\x00\x06\x0d\x02")+8
+            old, = struct.unpack_from(">H", b, index)
+            changed = target if target is not None else (45 if old == 46 else 46)
+            return b[:index] + struct.pack(">H", changed) + b[index+2:]
+
+        for file in ("native.gds", "roundtrip.gds"):
+            reject(good, "gds-roundtrip", file, shifted)
+            reject(good, "gds-roundtrip", file, layer)
+            reject(good, "gds-roundtrip", file, lambda b: layer(b, 127))
+            reject(good, "gds-roundtrip", file, lambda b: b[:110])
+            reject(good, "gds-roundtrip", file, lambda b: b + b"\x01")
+        reject(good, "gds-roundtrip", "gds.tsv", lambda b: b.replace(b"100", b"101", 1))
+        reject(good, "gds-roundtrip", "gds.tsv", lambda b: b.replace(b"true", b"false", 1))
+        reject(good, "gds-roundtrip", "gds.tsv", lambda b: b+b)
+        reject(good, "layout-drc", "layout-drc.tsv", lambda b: b.replace(b"\t0", b"\t1"))
+        reject(good, "layout-drc", "layout-drc.tsv", lambda b: b+b"unexplained error\n")
+        reject(good, "ncc", "ncc.tsv", lambda b: b.replace(b"true", b"false"))
+        reject(good, "ncc", "ncc.tsv", lambda b: b+b)
+        reject(good, "ncc", "electric-layout-check.log", lambda b: b.replace(b"sizes match", b"sizes differ"))
+        reject(good, None, "layout.gds", shifted)
+        reject(good, None, "layout.json", lambda b: b.replace(b'"rectangles":100', b'"rectangles":101'))
+        reject(good, None, "layout.json", lambda b: b.replace(b'"25":8', b'"25":9'))
+        reject(good, None, "layout.json", lambda b: b.replace(b'"boundingBoxNm":[-', b'"boundingBoxNm":['))
+        reject(good, None, "layout.json", lambda b: re.sub(rb'"geometryHash":"\w+"', b'"geometryHash":"0"', b))
+        reject(good, None, "layout.jelib", lambda b: b.replace(b"mocmos", b"another"))
+        assert attempts == 82
+        for name, section, field, value in (
+                ("layout-drc", "measurements", "gdsBoundingBox", dict(unit="um^2", value=12)),
+                ("layout-drc", "measurements", "gdsBoundingBox", dict(unit="nm^2", value=393.24)),
+                ("ncc", "configuration", "lambdaNm", 100),
+                ("ncc", "configuration", "jar", "0"*64),
+                ("gds-roundtrip", "configuration", "technology", "other")):
+            changed = copy.deepcopy(good)
+            check, = [v for v in changed["checks"] if v["name"] == name]
+            check[section][field] = value
+            try:
+                audit_cmos(changed, inspector.raw)
+            except ValueError:
+                attempts += 1
+            else:
+                raise AssertionError(f"Undetected layout change to {name}.{field}")
+
+        # All three reports can refer to the same modified log.
+        changed = copy.deepcopy(good)
+        logs = [file for c in changed["checks"] for file in c["artifacts"]
+                if file["name"] == "electric-layout-check.log"]
+        assert len(logs) == 3
+        old = inspector.raw(logs[0]["blob"]["hash"])
+        new = old.replace(b"sizes match", b"sizes differ")
+        assert new != old
+        key = hashlib.sha256(new).hexdigest()
+        for file in logs:
+            file["blob"] = dict(hash=key, bytes=len(new))
+        try:
+            audit_cmos(changed, lambda h: new if h == key else inspector.raw(h))
+        except ValueError:
+            attempts += 1
+        else:
+            raise AssertionError("Undetected NCC contradiction in shared Electric log")
+        assert attempts == 88
+        assert before["layoutReports"] == 2 and before["gdsRectangles"] == 200
     assert inspect_store(work,"STANDARD") == before
     print(f"Verified SIGN_OFF and rejected {attempts} altered records without changing the store")
 

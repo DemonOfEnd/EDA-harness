@@ -2,7 +2,7 @@
 """Read-only, independent verifier for EH-JSON/1, the local CAS, evidence and publication history.
 
 No JVM or integration classes are imported. Run on a stopped workspace or a coherent copy.
-This verifies provenance, policy, CMOS digital and analog traces, thermal calculations, RTL and routed tutorial layouts.
+This verifies provenance, policy, CMOS traces and layouts, thermal calculations, RTL and routed tutorial layouts.
 It does not execute EDA.
 """
 from __future__ import annotations
@@ -18,10 +18,10 @@ import re
 import sqlite3
 
 if __package__:
-    from .eh_audit import (HASH, audit_analog, audit_experiment, audit_measurement, audit_physical, audit_rtl, audit_thermal,
+    from .eh_audit import (HASH, audit_analog, audit_experiment, audit_layout, audit_measurement, audit_physical, audit_rtl, audit_thermal,
                            decode, digest, encode, engine_json, require)
 else:
-    from eh_audit import (HASH, audit_analog, audit_experiment, audit_measurement, audit_physical, audit_rtl, audit_thermal,
+    from eh_audit import (HASH, audit_analog, audit_experiment, audit_layout, audit_measurement, audit_physical, audit_rtl, audit_thermal,
                            decode, digest, encode, engine_json, require)
 
 MODES = ("QUICK", "STANDARD", "RESEARCH", "SIGN_OFF")
@@ -246,6 +246,7 @@ def audit_cmos(evidence, raw, wave=None):
                             part["outbits"] == {"o": list(range(no)), "drive_fault": [0]} and
                             part["crossbits"] == {} and part["name"] in ("dut.drive_fault", "dut.o") and
                             f"equivalence of partition {part['name']}" in log, "incomplete EQY boundary")
+    counts.update(audit_layout(evidence, raw))
     counts.update(audit_analog(evidence, raw, wave or raw, logic, expected))
     return counts
 

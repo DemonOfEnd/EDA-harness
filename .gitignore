@@ -44,6 +44,7 @@
 !/scripts/eh_audit/thermal.py
 !/scripts/eh_audit/rtl.py
 !/scripts/eh_audit/physical.py
+!/scripts/eh_audit/layout.py
 !/scripts/eh_audit/analog.py
 !/scripts/eh_audit/timing.py
 !/scripts/eh_audit/optimization.py

@@ -32,6 +32,31 @@ class PhysicalTest {
                 val data = repo.cas.bytes(gds.blob,1024*1024)
                 val shapes = GdsGuard.parse(data)
                 assertEquals(100,shapes.size)
+                val checker = Physical(repo,vlsi.electric,token)
+                val index = repo.cas.decode<LayoutIR>(ref.artifact("layout.json").blob)
+                val files = evidence.checks.filter { it.name in Physical.required }
+                    .flatMap { it.artifacts }.distinctBy { it.name }
+                fun reject(name: String, alter: (ByteArray) -> ByteArray) {
+                    val file = files.single { it.name == name }
+                    val replacement = file.copy(blob = repo.cas.put(alter(repo.cas.bytes(file.blob,1024*1024))))
+                    assertNotEquals(file.blob, replacement.blob)
+                    val altered = FilesPort(repo.cas,token,files - file + replacement)
+                    val error = assertThrows(HarnessFailure::class.java) { checker.checkReports(index,altered) }
+                    assertEquals(Code.ENGINE_ERROR,error.code)
+                }
+                // A different but valid MoCMOS layer preserves every reported count.
+                reject("native.gds") { bytes ->
+                    val start = bytes.toString(Charsets.ISO_8859_1).indexOf("\u0000\u0006\r\u0002")
+                    assertTrue(start > 0)
+                    bytes[start+5] = if (bytes[start+5].toInt() == 46) 45 else 46
+                    assertEquals(100,GdsGuard.parse(bytes).size)
+                    bytes
+                }
+                reject("roundtrip.gds") { it.copyOf(100) }
+                reject("gds.tsv") { it + it }
+                reject("ncc.tsv") { it + "ncc\tfalse\ttrue\ttrue\tfalse\n".toByteArray() }
+                reject("layout-drc.tsv") { it + "unexpected diagnostic\n".toByteArray() }
+                reject("electric-layout-check.log") { it.decodeToString().replace("sizes match","sizes differ").toByteArray() }
                 assertThrows(IOException::class.java) { GdsGuard.parse(data.copyOf(data.size / 2)) }
                 assertThrows(IOException::class.java) { GdsGuard.parse(data + 1.toByte()) }
                 assertThrows(IOException::class.java) { GdsGuard.parse(data.clone().apply { set(2,10) }) }
