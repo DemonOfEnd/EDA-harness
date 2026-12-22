@@ -14,6 +14,7 @@ from unittest.mock import patch
 
 import build_engines
 import digital_tools as suite
+import distribution_test as distribution
 import fetch
 
 URL = "https://example.invalid/package.tgz"
@@ -45,6 +46,47 @@ class DependencyTest(unittest.TestCase):
                     json.dumps({"a": [PIN[0], PIN[1][:-1], URL]}), '[]']:
             with self.assertRaises(SystemExit):
                 fetch.read_pins(raw)
+
+    def test_junit_inventory(self):
+        module = self.area / "kernel"
+        code = module / "src/test/kotlin/eh/kernel/ExampleTest.kt"
+        code.parent.mkdir(parents=True)
+        code.write_text("class ExampleTest {\n    @Test fun first() {}\n    @Test fun second() {}\n}\n")
+        reports = module / "build/test-results/test"
+        reports.mkdir(parents=True)
+        xml = reports / "TEST-eh.kernel.ExampleTest.xml"
+        record = ('<testsuite name="eh.kernel.ExampleTest" tests="2" failures="0" errors="0" skipped="0">'
+                  '<testcase classname="eh.kernel.ExampleTest" name="first()"/>'
+                  '<testcase classname="eh.kernel.ExampleTest" name="second()"/></testsuite>')
+        with self.assertRaises(SystemExit):
+            distribution.junit_inventory(self.area, ("kernel",))
+        xml.write_text(record)
+        self.assertEqual(distribution.junit_inventory(self.area, ("kernel",)), (1, 2))
+        for bad in (record.replace('tests="2"', 'tests="0"'), record.replace('skipped="0"', 'skipped="1"'),
+                    record.replace('second()', 'first()'), record.replace('second()', 'different()'),
+                    record.replace('ExampleTest', 'OldTest'), record[:-12],
+                    record.replace('"/>', '"><skipped/></testcase>'),
+                    record.replace('"/>', '"><failure/></testcase>'),
+                    record.replace('"/>', '"><error/></testcase>')):
+            xml.write_text(bad)
+            with self.assertRaises(SystemExit):
+                distribution.junit_inventory(self.area, ("kernel",))
+        xml.write_text(record)
+        (reports / "TEST-extra.xml").write_text(record)
+        with self.assertRaises(SystemExit):
+            distribution.junit_inventory(self.area, ("kernel",))
+
+    def test_launch_permissions(self):
+        binaries = self.area / "bin"
+        binaries.mkdir()
+        posix = binaries / "engineering-harness"
+        posix.write_text("CLASSPATH=$APP_HOME/lib/app.jar\n")
+        (binaries / "engineering-harness.bat").write_text("set CLASSPATH=%APP_HOME%\\lib\\app.jar\n")
+        posix.chmod(0o755)
+        distribution.launchers(self.area, {"app.jar"})
+        posix.chmod(0o644)
+        with self.assertRaises(SystemExit):
+            distribution.launchers(self.area, {"app.jar"})
 
     def test_opensta_inputs(self):
         rev = fetch.PINS["opensta"][2].rsplit("/", 1)[1]

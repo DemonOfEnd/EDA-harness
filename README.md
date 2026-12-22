@@ -56,10 +56,12 @@ python3 scripts/codex_probe.py
 python3 scripts/build_engines.py ngspice sta
 export EH_TEST_TOOL_DIRS="$PWD/.work/digital/bin:$PWD/.work/eda/bin"
 export PATH="$EH_TEST_TOOL_DIRS:$PATH"
-./gradlew --max-workers=2 test :harness:installDist :bench:installDist
+./gradlew --max-workers=2 clean test :harness:installDist :bench:installDist
+python3 scripts/distribution_test.py --test-results
 python3 scripts/tables_test.py
 python3 scripts/rail_faults_test.py
 python3 scripts/evidence_test.py
+python3 scripts/evidence_test.py --all-presets
 python3 scripts/bench_test.py T1 T2 T3 T4 T5 T6 T7
 ```
 

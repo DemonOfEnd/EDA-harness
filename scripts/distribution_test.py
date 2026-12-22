@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import os
 from pathlib import Path
 import re
 import xml.etree.ElementTree as ET
@@ -50,7 +51,49 @@ def runtime():
     return result
 
 
+def junit_inventory(root, modules=MODULES):
+    """Match Gradle's JUnit XML to the project's single-class, zero-argument @Test sources."""
+    suites = cases = 0
+    for module in modules:
+        expected = {}
+        for kind, extension in (("java", "java"), ("kotlin", "kt")):
+            base = root / module / "src/test" / kind
+            for source in base.rglob(f"*Test.{extension}"):
+                name = ".".join(source.relative_to(base).with_suffix("").parts)
+                content = source.read_text(encoding="utf-8")
+                methods = re.findall(r"(?m)^\s*@Test\s+(?:void|fun)\s+([A-Za-z_]\w*)\s*\(\s*\)", content)
+                require(name not in expected and methods and len(set(methods)) == len(methods) ==
+                        len(re.findall(r"(?m)^\s*@Test\b", content)), f"Review test discovery for {name}")
+                expected[name] = {m + "()" for m in methods}
+        directory = root / module / "build/test-results/test"
+        files = {f.name: f for f in directory.glob("TEST-*.xml")}
+        require(expected and files.keys() == {f"TEST-{name}.xml" for name in expected},
+                f"Missing or unexpected JUnit suites in {module}")
+        for name, names in expected.items():
+            path = files[f"TEST-{name}.xml"]
+            require(path.is_file() and not path.is_symlink() and path.stat().st_size <= 16 * 1024**2,
+                    f"Invalid JUnit report for {name}")
+            xml = path.read_bytes()
+            require(b"<!DOCTYPE" not in xml, f"Unexpected document type in {name}")
+            try:
+                suite = ET.fromstring(xml)
+            except ET.ParseError as error:
+                raise SystemExit(f"Unreadable JUnit report for {name}") from error
+            tests = suite.findall("testcase")
+            require(suite.tag == "testsuite" and suite.get("name") == name and
+                    suite.get("tests") == str(len(tests)) and len(tests) == len(names) and
+                    all(suite.get(key) == "0" for key in ("errors", "failures", "skipped")) and
+                    {t.get("name") for t in tests} == names and all(t.get("classname") == name for t in tests) and
+                    not any(e.tag in {"failure", "error", "skipped"} for e in suite.iter()),
+                    f"Incomplete, failed or skipped JUnit cases in {name}")
+            suites += 1
+            cases += len(tests)
+    return suites, cases
+
+
 def launchers(root, jars):
+    if os.name == "posix":
+        require(os.access(root / "bin" / LAUNCHERS[0], os.X_OK), "Unix launcher is not executable")
     ordered = []
     for name, prefix, delimiter, lib in zip(LAUNCHERS, ("CLASSPATH=", "set CLASSPATH="),
                                              (":", ";"), ("$APP_HOME/lib/", "%APP_HOME%\\lib\\")):
@@ -105,7 +148,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--install", type=Path, default=ROOT/BASE)
     parser.add_argument("--compare", type=Path, help="Second installDist tree for the same source revision")
+    parser.add_argument("--test-results", action="store_true", help="require complete Gradle JUnit reports")
     args = parser.parse_args()
+    if args.test_results:
+        suites, cases = junit_inventory(ROOT)
+        print(f"Verified {cases} JUnit cases across {suites} suites, no failures or skips")
     validate(ROOT / "gradle/wrapper/gradle-wrapper.jar", WRAPPER)
     hashes = inventory(args.install)
     if args.compare:

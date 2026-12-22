@@ -30,6 +30,7 @@ jobs:
           python3 scripts/check_repository.py
           python3 scripts/dependencies_test.py
           python3 scripts/repository_test.py
+          python3 benchmarks/control_test.py
 
       - name: Set up Java 17
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
@@ -50,7 +51,7 @@ jobs:
       - name: Run JVM suite and build distributions
         run: |
           ./gradlew --no-daemon --max-workers=2 clean test :harness:installDist :bench:installDist
-          python3 scripts/distribution_test.py
+          python3 scripts/distribution_test.py --test-results
 
       - name: Check real MCP sessions and recovery
         run: |
@@ -68,6 +69,7 @@ jobs:
       - name: Exercise CMOS, formal verification, optimization and benchmark RTL
         run: |
           python3 scripts/evidence_test.py
+          python3 scripts/evidence_test.py --all-presets
           python3 scripts/rail_faults_test.py
           python3 scripts/tables_test.py
           python3 scripts/hierarchy_test.py
