@@ -6,6 +6,7 @@ import hashlib
 import json
 import re
 
+ELECTRIC = "a4fabcedfb50cf8fb04d9e0f91be80c55c026f2f5c5b1214e493128f2b8e022c"
 HASH = re.compile(r"[a-f0-9]{64}")
 
 

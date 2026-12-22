@@ -3,11 +3,16 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
+import copy
 import hashlib
 import json
 from pathlib import Path
+import sqlite3
 import tempfile
+
 from protocol_test import Client, ROOT
+from verify_store import Inspector, audit_cmos, inspect_store
 
 
 def run(work):
@@ -83,12 +88,105 @@ def run(work):
         print("Shared edits, layer checks, import, seven invalid libraries and checkpoint verified", flush=True)
 
 
+def replay(work):
+    """Apply edits with matching sizes and digests only to in-memory copies."""
+    before = inspect_store(work, "STANDARD")
+    with contextlib.closing(sqlite3.connect((work / "harness.sqlite").as_uri()+"?mode=ro", uri=True)) as db:
+        inspector = Inspector(work, db)
+        records = db.execute("SELECT hash FROM proofs WHERE project='buf' AND accepted=1 AND mode='STANDARD'")
+        source = next(doc for doc in (inspector.read(h) for h, in records) if "layout.jelib" not in doc["inputs"])
+
+        def reject(files, old, new):
+            doc = copy.deepcopy(source)
+            changed = {}
+            for file in files:
+                references = [a for c in doc["checks"] for a in c["artifacts"] if a["name"] == file]
+                key = doc["inputs"][file] if file in doc["inputs"] else references[0]["blob"]["hash"]
+                body = inspector.raw(key)
+                edited = body.replace(old, new, 1)
+                assert edited != body, (file, old)
+                updated = hashlib.sha256(edited).hexdigest()
+                changed[updated] = edited
+                if file in doc["inputs"]:
+                    doc["inputs"][file] = updated
+                for item in references:
+                    item["blob"] = dict(hash=updated, bytes=len(edited))
+            try:
+                audit_cmos(doc, lambda h: changed[h] if h in changed else inspector.raw(h))
+            except ValueError:
+                return
+            raise AssertionError(f"Undetected schematic change in {files!r} to {old!r}")
+
+        edits = [
+            ("design.jelib", b"|U0|A|", b"|U0|Y|"),
+            ("design.jelib", b"|MN0|g|", b"|MN0|d|"),
+            ("design.jelib", b"ATTR_width(D5G1;)D3.0", b"ATTR_width(D5G1;)D4.0"),
+            ("design.jelib", b"|||2|ATTR_length", b"||||ATTR_length"),
+            ("design.jelib", b"IEH_INV;", b"Ibuf;"),
+            ("design.jelib", b"|U1|D5G1;", b"|U0|D5G1;"),
+            ("design.jelib", b"Awire|T0|", b"Awire|T1|"),
+            ("design.jelib", b"||I\n", b"||O\n"),
+            ("design.jelib", b"Hdesign|9.08", b"Hdesign|9.08\nLunregistered"),
+            ("design.jelib", b"pin@0||", b"pin@8000||"),
+            ("design.jelib", b"pin@2||I", b"pin@5||I"),
+            ("design.jelib", b"||0|0||||AV", b"||0|0||||ZZ"),
+            ("design.jelib", b"Vschematic|sch", b"Vschematic|sch\n#" + 1024 * b"a"),
+            ("design.jelib", b"|MP0|s|", b"|MP0|q|"),
+            ("design.spi", b" W=3", b" W=4"),
+            ("design.spi", b" L=2", b" L=1"),
+            ("design.spi", b"MMN0 Y A", b"MMN0 Y Y"),
+            ("design.spi", b"MMP0 Y A vdd vdd", b"MMP0 Y A vdd gnd"),
+            ("design.spi", b"XU1 T0 gnd", b"XU1 A gnd"),
+            ("design.spi", b".SUBCKT buf A gnd", b".SUBCKT buf gnd A"),
+            ("design.spi", b".ENDS buf", b".ENDS buf\n.include unrelated.spi"),
+            ("design.spi", b".opt scale=0.2U", b".opt scale=1U"),
+            ("hierarchy.tsv", b"bind\tU0\tA\tA", b"bind\tU0\tA\tY"),
+            ("plan.tsv", b"bind\tU1\tA\tT0", b"bind\tU1\tA\tA"),
+            ("hierarchy.tsv plan.tsv", b"bind\tU0\tY\tT0", b"bind\tU0\tY\tA"),
+            ("hierarchy.tsv plan.tsv", b"mos\tMN0\tN", b"mos\tMN0\tP"),
+            ("circuit.tsv", b"U0_MN0\tN", b"U0_MN0\tP"),
+            ("circuit.tsv extracted.tsv", b"U0_MP0\tP\tA", b"U0_MP0\tP\tY"),
+            ("electric-read.log", b"Library Read found 0", b"Library Read found 1"),
+            ("electric-read.log", b"design:buf", b"design:other"),
+            ("electric-read.log", b"   No errors found", b"   1 error found"),
+            ("electric-read.log", b"design.spi written", b"design.spi missing"),
+            ("design.spi", b".END\n", b".END\n.shell disallowed\n"),
+            ("technology.json", b'"value":200', b'"value":250'),
+            ("stats.tsv", b"stats\t5", b"stats\t6"),
+            ("stats.tsv", b"\t23", b"\t24"),
+            ("stats.tsv", b"\t4\t4\n", b"\t4\t3\n"),
+            ("architecture.json", b'"truth":["0","1"]', b'"truth":["1","0"]'),
+            ("intent.json", b'"hierarchical":true', b'"hierarchical":false'),
+            ("intent.json", b'"nWidth":3', b'"nWidth":4'),
+            ("tb.v", b"i = 1'd0", b"i = 1'd1"),
+            ("tb.v", b"#10;", b"#11;"),
+            ("switches.v", b"nmos t0", b"pmos t0"),
+            ("switches.v", b"w2, gnd, i[0]", b"w2, gnd, vdd"),
+        ]
+        if "rtl.json" in source["inputs"]:
+            edits += [("rtl.json", b'"bits":"0"', b'"bits":"1"'),
+                      ("reference.v", b"o = 1'b0", b"o = 1'b1")]
+        for files, old, new in edits:
+            reject(files.split(), old, new)
+        assert before["nativeSchematics"] == before["proofs"] == 7
+        assert before["hierarchyInstances"] == 19 and before["spiceExports"] == 7
+    assert inspect_store(work, "STANDARD") == before
+    print(f"Native replay verified 7 schematics and rejected {len(edits)} alterations.", flush=True)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--workspace", type=Path)
+    parser.add_argument("--verify-existing", action="store_true", help="read a previously completed test workspace")
     opt = parser.parse_args()
     if opt.workspace:
-        run(opt.workspace.resolve())
+        work = opt.workspace.resolve()
+        if not opt.verify_existing:
+            run(work)
+        replay(work)
+    elif opt.verify_existing:
+        parser.error("--verify-existing needs --workspace")
     else:
-        with tempfile.TemporaryDirectory(dir=ROOT / ".work",prefix="hierarchy-") as directory:
+        with tempfile.TemporaryDirectory(dir=ROOT / ".work", prefix="hierarchy-") as directory:
             run(Path(directory))
+            replay(Path(directory))

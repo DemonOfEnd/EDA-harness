@@ -7,9 +7,8 @@ import hashlib
 import re
 import struct
 
-from .common import decode, encode, require
+from .common import ELECTRIC, decode, encode, require
 
-ELECTRIC = "a4fabcedfb50cf8fb04d9e0f91be80c55c026f2f5c5b1214e493128f2b8e022c"
 UNITS = bytes.fromhex("3e4189374bc6a7f03944b82fa09b5a53")
 LAYERS = {25, 41, 42, 43, 44, 45, 46, 49, 50, 51}
 REPORTS = {"layout-drc", "ncc", "gds-roundtrip"}
