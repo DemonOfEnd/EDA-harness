@@ -5,16 +5,18 @@ from __future__ import annotations
 import argparse
 import hashlib
 import io
+import os
 import pathlib
+import re
 import subprocess
 import sys
+import tempfile
 import zipfile
 
-from fetch import PINS, validate
+from fetch import PINS, WRAPPER as WRAPPER_SHA, validate
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 WRAPPER = "gradle/wrapper/gradle-wrapper.jar"
-WRAPPER_SHA = "81a82aaea5abcc8ff68b3dfcb58b3c3c429378efd98e7433460610fecd7ae45f"
 FORBIDDEN = [
     "vendor/electric/source/com/sun/electric/Main.java", "vendor/electric/electric-9.08.1.jar",
     "third_party/README.md", "third-party/eqy.py", "kernel/src/main/java/com/sun/electric/Foo.java",
@@ -58,8 +60,9 @@ ALLOWED = [
 ]
 
 
-def git(*args: str, data: bytes = b"", codes: tuple[int, ...] = (0,)) -> bytes:
-    p = subprocess.run(["git", *args], input=data, stdout=subprocess.PIPE, cwd=ROOT, check=False)
+def git(*args: str, data: bytes = b"", codes: tuple[int, ...] = (0,), cwd=ROOT, env=None) -> bytes:
+    p = subprocess.run(["git", "--no-replace-objects", *args], input=data, stdout=subprocess.PIPE,
+                       cwd=cwd, env=env, check=False)
     if p.returncode not in codes:
         raise SystemExit(f"git {args[0]} returned {p.returncode}")
     return p.stdout
@@ -68,8 +71,19 @@ def git(*args: str, data: bytes = b"", codes: tuple[int, ...] = (0,)) -> bytes:
 def ignored(paths: list[str]) -> set[str]:
     if not paths:
         return set()
-    raw = git("check-ignore", "--no-index", "--stdin", "-z",
-              data=("\0".join(paths) + "\0").encode(), codes=(0, 1))
+    # A local, untracked nested .gitignore must not change the policy for a past commit.
+    rules = ROOT / ".gitignore"
+    work = ROOT / ".work"
+    if rules.is_symlink() or not rules.is_file() or work.is_symlink():
+        sys.exit("Invalid repository policy or scratch directory")
+    work.mkdir(exist_ok=True)
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_CEILING_DIRECTORIES=str(work))
+    with tempfile.TemporaryDirectory(dir=work, prefix="ignore-policy-") as directory:
+        (pathlib.Path(directory) / ".gitignore").write_bytes(rules.read_bytes())
+        git("init", "--quiet", "--template=", cwd=directory, env=env)
+        raw = git("-c", "core.ignorecase=false", "check-ignore", "--no-index", "--stdin", "-z",
+                  data=("\0".join(paths) + "\0").encode(), codes=(0, 1), cwd=directory, env=env)
     return set(filter(None, raw.decode().split("\0")))
 
 
@@ -88,11 +102,6 @@ def electric_sources() -> set[bytes]:
 def scan(compare_electric=False) -> None:
     failures = []
     upstream = electric_sources() if compare_electric else set()
-    missing = set(FORBIDDEN) - ignored(FORBIDDEN)
-    blocked = ignored(ALLOWED)
-    if missing or blocked:
-        failures.append(f"ignore rule regression, leaked={sorted(missing)}, blocked={sorted(blocked)}")
-
     paths = set()
     blobs: dict[str, set[str]] = {}
     # Include commits lost from refs and reflogs when their objects still exist locally.
@@ -111,7 +120,11 @@ def scan(compare_electric=False) -> None:
             paths.add(path)
             blobs.setdefault(oid, set()).add(path)
 
-    for path in sorted(ignored(sorted(paths))):
+    excluded = ignored(sorted(paths.union(FORBIDDEN, ALLOWED)))
+    missing, blocked = set(FORBIDDEN) - excluded, set(ALLOWED) & excluded
+    if missing or blocked:
+        failures.append(f"ignore rule regression, leaked={sorted(missing)}, blocked={sorted(blocked)}")
+    for path in sorted(paths & excluded):
         failures.append(f"disallowed path in index or history: {path}")
     if blobs:
         data = git("cat-file", "--batch-check=%(objectname) %(objectsize)",
@@ -146,14 +159,21 @@ def scan(compare_electric=False) -> None:
 def check_content(oid, content, blobs, failures, upstream=()):
     if upstream and hashlib.sha256(content).digest() in upstream:
         failures.append(f"Identical Electric source contents at {sorted(blobs[oid])}")
-    elif blobs[oid] == {WRAPPER}:
-        if hashlib.sha256(content).hexdigest() != WRAPPER_SHA:
-            failures.append(f"unverified Gradle Wrapper JAR {oid}")
-    elif b"\0" in content or content.startswith((b"PK\x03\x04", b"\x7fELF")):
+    elif WRAPPER in blobs[oid]:
+        if blobs[oid] != {WRAPPER} or hashlib.sha256(content).hexdigest() != WRAPPER_SHA:
+            failures.append(f"unverified or aliased Gradle Wrapper JAR {oid}")
+    elif re.search(rb"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", content):
         failures.append(f"unexpected binary at {sorted(blobs[oid])}")
-    elif b"package com.sun.electric" in content and any(
-            f.endswith((".java", ".kt")) for f in blobs[oid]):
+    elif content.startswith(b"version https://git-lfs.github.com/spec/"):
+        failures.append(f"unexpected Git LFS pointer at {sorted(blobs[oid])}")
+    elif any(f.endswith((".java", ".kt")) for f in blobs[oid]) and re.search(
+            rb"\bpackage\s+com\s*\.\s*sun\s*\.\s*electric\b", content):
         failures.append(f"Electric source at {sorted(blobs[oid])}")
+    else:
+        try:
+            content.decode("utf-8")
+        except UnicodeDecodeError:
+            failures.append(f"non-UTF-8 data at {sorted(blobs[oid])}")
 
 
 if __name__ == "__main__":

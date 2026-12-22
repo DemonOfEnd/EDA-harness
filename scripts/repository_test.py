@@ -53,6 +53,24 @@ class RepositoryTest(unittest.TestCase):
             old = audit()
             self.assertNotEqual(0, old.returncode)
             self.assertIn(name, old.stderr)
+            # Local display substitutions must not conceal the original tree.
+            empty = git("commit-tree", git("write-tree"), "-m", "Empty replacement")
+            git("replace", orphan, empty)
+            self.assertEqual("", git("ls-tree", "-r", orphan))
+            with self.subTest("replacement ref"):
+                replaced = audit()
+                self.assertNotEqual(0, replaced.returncode)
+                self.assertIn(name, replaced.stderr)
+            # A local ignore rule may differ from the root policy used for commits.
+            more = "benchmarks/unreviewed-session.json"
+            (root / more).write_text("{}\n")
+            (root / "benchmarks/.gitignore").write_text("!unreviewed-session.json\n")
+            git("add", "--", more)
+            self.assertEqual(more, git("ls-files"))
+            with self.subTest("nested ignore"):
+                nested = audit()
+                self.assertNotEqual(0, nested.returncode)
+                self.assertIn(more, nested.stderr)
 
     def test_exact_upstream_copy_with_unrecognized_name(self):
         # The path is allowed and the contents are text. The upstream digest must disqualify it.
@@ -64,6 +82,22 @@ class RepositoryTest(unittest.TestCase):
         self.assertTrue(failures)
         failures.clear()
         check_content("abc", b"Original design notes\n", paths, failures, corpus)
+        self.assertFalse(failures)
+
+    def test_wrapper_text_alias_and_non_source_files(self):
+        for paths, data in [
+            ({"gradle/wrapper/gradle-wrapper.jar", "README.md"}, b"identical text\n"),
+            ({"docs/operations/part.md"}, b"\xf3\x91"),
+            ({"scripts/session_test.py"}, b"\x01\x07\x1f"),
+            ({"docs/operations/input.md"}, b"version https://git-lfs.github.com/spec/v1\noid sha256:" + b"a"*64 + b"\nsize 100\n"),
+            ({"electric-worker/src/main/java/eh/electric/Unexpected.java"}, b"package \tcom.sun.electric.tool;\n"),
+        ]:
+            with self.subTest(paths=paths):
+                failures = []
+                check_content("abc", data, {"abc": paths}, failures)
+                self.assertTrue(failures, paths)
+        failures = []
+        check_content("abc", "Схема\tλ\r\n".encode(), {"abc": {"docs/operations/real.md"}}, failures)
         self.assertFalse(failures)
 
     def test_only_the_reviewed_wrapper_can_be_binary(self):
