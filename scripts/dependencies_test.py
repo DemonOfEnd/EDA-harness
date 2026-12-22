@@ -7,6 +7,8 @@ import io
 import json
 import os
 from pathlib import Path
+import subprocess
+import sys
 import tarfile
 import tempfile
 import unittest
@@ -94,10 +96,78 @@ class DependencyTest(unittest.TestCase):
         source.mkdir()
         self.assertIn("flex", build_engines.GROUPS["sta"])
         self.assertIn("flex", fetch.PINS)
-        self.assertEqual(build_engines.opensta_revision(source), rev)
+        self.assertEqual(build_engines.archive_revision("opensta", source), rev)
         for directory in ("OpenSTA", "OpenSTA-" + "0"*40, "OpenSTA-" + rev[:8]):
             with self.assertRaises(SystemExit):
-                build_engines.opensta_revision(self.area / directory)
+                build_engines.archive_revision("opensta", self.area / directory)
+
+    def test_openroad_revisions(self):
+        for key, name in (("openroad", "OpenROAD"), ("roadsta", "OpenSTA")):
+            rev = fetch.PINS[key][2].rsplit("/", 1)[1]
+            directory = self.area / (name + "-" + rev)
+            directory.mkdir()
+            self.assertEqual(build_engines.archive_revision(key, directory), rev)
+            for wrong in (name, name + "-" + "0"*40, name + "-" + rev[:8]):
+                with self.assertRaises(SystemExit):
+                    build_engines.archive_revision(key, self.area / wrong)
+        short = fetch.PINS["openroad"][2].rsplit("/", 1)[1][:8]
+        build_engines.check_road_version(short + " \n", short)
+        for version in ("", "bazel-nostamp", "00000000", short + "-dirty", short + "\nother"):
+            with self.assertRaises(SystemExit):
+                build_engines.check_road_version(version, short)
+
+    def test_bazel_budget(self):
+        for args in (["0", "openroad"], ["-1", "openroad"], ["10", "sta"],
+                     ["30", "--offline", "--check-only", "openroad"]):
+            with patch("sys.argv", ["build_engines.py", "--bazel-timeout", *args]), patch("sys.stderr", io.StringIO()):
+                with self.assertRaises(SystemExit) as exc:
+                    build_engines.main()
+                self.assertEqual(exc.exception.code, 2)
+
+    @unittest.skipUnless(os.name == "posix", "process groups require POSIX")
+    def test_bazel_exit_and_timeout(self):
+        def run(script, seconds):
+            build_engines.run_bazel(self.area, dict(os.environ), seconds, sys.executable, "-c", script)
+        run("from pathlib import Path; Path('result').write_bytes(b'done')", 10)
+        self.assertEqual((self.area / "result").read_bytes(), b"done")
+        with self.assertRaises(subprocess.CalledProcessError) as failed:
+            run("raise SystemExit(13)", None)
+        self.assertEqual(failed.exception.returncode, 13)
+        with self.assertRaisesRegex(SystemExit, "Bazel timed out"):
+            run("import time; time.sleep(60)", 1)
+
+    def test_install_executable(self):
+        source, destination = self.area / "build", self.area / "installed"
+        source.write_bytes(b"new")
+        destination.write_bytes(b"old")
+        destination.chmod(0o555)
+        build_engines.install_executable(source, destination)
+        self.assertEqual(destination.read_bytes(), b"new")
+        self.assertTrue(os.access(destination, os.X_OK))
+        source.write_bytes(b"next")
+        with patch.object(build_engines.shutil, "copyfile", side_effect=OSError("interrupted copy")):
+            with self.assertRaises(OSError):
+                build_engines.install_executable(source, destination)
+        self.assertEqual(destination.read_bytes(), b"new")
+        self.assertEqual(set(self.area.iterdir()), {source, destination})
+        source.write_bytes(b"new")
+        destination.unlink()
+        for link in (os.link, os.symlink):
+            link(source, destination)
+            with self.assertRaises(SystemExit):
+                build_engines.install_executable(source, destination)
+            self.assertEqual(source.read_bytes(), b"new")
+            destination.unlink()
+        reference = self.area / "reference"
+        source.rename(reference)
+        source.symlink_to(reference)
+        with self.assertRaises(SystemExit):
+            build_engines.install_executable(source, destination)
+        source.unlink()
+        source.write_bytes(b"")
+        with self.assertRaises(SystemExit):
+            build_engines.install_executable(source, destination)
+        self.assertFalse(destination.exists())
 
     def test_offline_integrity(self):
         with patch.object(fetch, "ROOT", self.area), patch.object(fetch, "PINS", {"sample": PIN}):

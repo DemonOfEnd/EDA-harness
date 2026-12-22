@@ -8,6 +8,7 @@ from pathlib import Path
 import platform
 import re
 import shutil
+import signal
 import subprocess
 import tarfile
 import tempfile
@@ -47,11 +48,53 @@ def extract(key: str, parent: Path) -> Path:
     return roots[0]
 
 
-def opensta_revision(source: Path) -> str:
-    revision = PINS["opensta"][2].rsplit("/", 1)[1]
-    if not re.fullmatch("[0-9a-f]{40}", revision) or source.name != "OpenSTA-" + revision:
-        raise SystemExit("OpenSTA archive does not match the pinned commit")
+def archive_revision(key: str, source: Path) -> str:
+    project = {"opensta": "OpenSTA", "roadsta": "OpenSTA", "openroad": "OpenROAD"}[key]
+    revision = PINS[key][2].rsplit("/", 1)[1]
+    if not re.fullmatch("[0-9a-f]{40}", revision) or source.name != f"{project}-{revision}":
+        raise SystemExit(f"{key} archive does not match the pinned commit")
     return revision
+
+
+def check_road_version(reported: str, expected: str) -> None:
+    if reported.strip() != expected:
+        raise SystemExit(f"Unexpected OpenROAD version {reported[:120]!r}, expected {expected}")
+    print(f"Verified OpenROAD version {expected}")
+
+
+def install_executable(source: Path, destination: Path) -> None:
+    if source.is_symlink() or not source.is_file() or source.stat().st_size == 0:
+        raise SystemExit(f"Invalid build output {source}")
+    if destination.is_symlink() or (destination.exists() and
+                                    (not destination.is_file() or destination.stat().st_nlink != 1)):
+        raise SystemExit(f"Unsafe installation target {destination}")
+    # A failed copy must leave a previously installed binary intact.
+    with tempfile.TemporaryDirectory(dir=destination.parent, prefix="install-") as tmp:
+        staged = Path(tmp) / destination.name
+        shutil.copyfile(source, staged)
+        staged.chmod(0o755)
+        os.replace(staged, destination)
+
+
+def run_bazel(where: Path, env: dict[str, str], timeout: int | None, *cmd) -> None:
+    # A local disk cache miss can start a full compilation, even in offline mode.
+    with subprocess.Popen(cmd, cwd=where, env=env, start_new_session=True) as job:
+        try:
+            result = job.wait(timeout=timeout)
+        except (subprocess.TimeoutExpired, KeyboardInterrupt) as error:
+            try:
+                os.killpg(job.pid, signal.SIGTERM)
+                try:
+                    job.wait(timeout=15)
+                except subprocess.TimeoutExpired:
+                    os.killpg(job.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            if isinstance(error, KeyboardInterrupt):
+                raise
+            raise SystemExit(f"Bazel timed out after {timeout} s") from None
+        if result:
+            raise subprocess.CalledProcessError(result, cmd)
 
 
 def sta_cmake_module(base: Path, revision: str) -> Path:
@@ -70,9 +113,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("groups", nargs="+", choices=list(GROUPS))
     parser.add_argument("--offline", action="store_true", help="Require existing verified inputs and disable Bazel repository downloads")
+    parser.add_argument("--bazel-timeout", type=int, metavar="SECONDS",
+                        help="Limit the OpenROAD Bazel invocation, including analysis and cache lookups")
     parser.add_argument("--check-only", action="store_true", help="Validate and securely unpack all archives without building")
     parser.add_argument("--prefix", default="eda", help="Name of a dedicated installation directory inside .work")
     args = parser.parse_args()
+    if args.bazel_timeout is not None and (args.bazel_timeout <= 0 or "openroad" not in args.groups or args.check_only):
+        parser.error("--bazel-timeout requires a positive duration and an OpenROAD build")
     if not hasattr(tarfile, "data_filter"):
         parser.error("Use a Python release with tarfile.data_filter")
     if not args.prefix.isalnum() or args.prefix in {"bin", "lib", "tmp", "home", "downloads", "gradle"}:
@@ -101,13 +148,6 @@ def main():
     def run(where, *cmd):
         subprocess.run(cmd, check=True, cwd=where, env=env)
 
-    def install(path: Path, name: str):
-        dest = binaries / name
-        if dest.is_symlink():
-            raise SystemExit(f"Refusing link at {dest}")
-        shutil.copyfile(path, dest)
-        dest.chmod(0o755)
-
     def autotools(path, *args):
         run(path, "./configure", f"--prefix={prefix}", *args)
         run(path, "make", "-j1")
@@ -117,7 +157,10 @@ def main():
         base = Path(raw)
         sources = {key: extract(key, base) for key in packages if key != bazel_id}
         if "opensta" in sources:
-            revision = opensta_revision(sources["opensta"])
+            revision = archive_revision("opensta", sources["opensta"])
+        if "openroad" in sources:
+            road_revision = archive_revision("openroad", sources["openroad"])
+            archive_revision("roadsta", sources["roadsta"])
         if args.check_only:
             print("Verified source archives", *sources)
             return
@@ -164,7 +207,7 @@ def main():
             if reported != revision:
                 raise SystemExit(f"Unexpected OpenSTA revision {reported!r}, expected {revision}")
             print(f"Verified OpenSTA commit {revision}")
-            install(sta, "sta")
+            install_executable(sta, binaries / "sta")
             run(base, binaries / "sta", "-version")
         if "openroad" in sources:
             road = sources["openroad"]
@@ -173,18 +216,28 @@ def main():
             if submodule.exists():
                 submodule.rmdir()
             sources["roadsta"].rename(submodule)
-            install(ROOT / PINS[bazel_id][0], "bazel")
-            env["OPENROAD_VERSION"] = PINS["openroad"][2].rsplit("/", 1)[1][:8]
-            run(road, binaries / "bazel", f"--output_user_root={prefix}/bazel", "--batch",
-                "--host_jvm_args=-Xmx1400m", f"--host_jvm_args=-Duser.home={private_home}",
+            install_executable(ROOT / PINS[bazel_id][0], binaries / "bazel")
+            env["OPENROAD_VERSION"] = road_revision[:8]
+            # TMPDIR forms part of the action key. Keep it stable across local installation prefixes.
+            action_tmp = directory(WORK / "tmp")
+            bazel_root = directory(prefix / "bazel")
+            disk_cache = directory(prefix / "disk-cache")
+            repo_cache = directory(prefix / "repos")
+            run_bazel(road, env, args.bazel_timeout, binaries / "bazel", f"--output_user_root={bazel_root}", "--batch",
+                "--host_jvm_args=-Xmx1400m", "--host_jvm_args=-XX:ActiveProcessorCount=1",
+                f"--host_jvm_args=-Duser.home={private_home}",
                 f"--host_jvm_args=-Djava.io.tmpdir={temp}", "build", "//:openroad", "--jobs=2",
-                "--local_resources=cpu=1", "--local_resources=memory=2500", "--remote_cache=",
+                "--loading_phase_threads=1", "--local_resources=cpu=1", "--local_resources=memory=2500",
+                "--remote_cache=",
                 "--experimental_remote_downloader=", "--noremote_upload_local_results",
-                f"--disk_cache={prefix}/disk-cache", f"--repository_cache={prefix}/repos",
-                f"--repo_env=HOME={private_home}", f"--repo_env=TMPDIR={temp}", f"--action_env=TMPDIR={temp}",
+                f"--disk_cache={disk_cache}", f"--repository_cache={repo_cache}",
+                f"--repo_env=HOME={private_home}", f"--repo_env=TMPDIR={temp}", f"--action_env=TMPDIR={action_tmp}",
                 "--config=no-werror", *(["--repository_disable_download"] if args.offline else []))
-            install(road / "bazel-bin/openroad/openroad", "openroad")
-            run(base, "openroad", "-version")
+            program = road / "bazel-bin/openroad/openroad"
+            reported = subprocess.check_output([program, "-version"], cwd=base, env=env, text=True, timeout=30)
+            check_road_version(reported, road_revision[:8])
+            install_executable(program, binaries / "openroad")
+            run(base, binaries / "openroad", "-version")
     print(f"Use --tool-dir {binaries}")
 
 
