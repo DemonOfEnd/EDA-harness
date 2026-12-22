@@ -1,6 +1,7 @@
 """Independent CMOS function contracts and Verilog projections for a native electrical graph."""
 from __future__ import annotations
 
+from collections import Counter, defaultdict
 import re
 
 from .common import decode, digest, encode, require
@@ -51,6 +52,18 @@ def audit_function(spec, logic, expected, ports, devices, inputs, raw):
     return "TABLE/" + digest(gate) if isinstance(gate, dict) else gate
 
 
+def reference_model(ni, no, rows, dut=False):
+    tag = "dut" if dut else "expected"
+    drive = ", output drive_fault" if dut else ""
+    lines = [f"module {tag}(input [{ni-1}:0] i, output reg [{no-1}:0] o{drive});"]
+    if dut:
+        lines.append("  assign drive_fault = 1'b0;")
+    lines.append("  always @* case(i)")
+    lines.extend(f"    {ni}'d{i}: o = {no}'b{word};" for i, word in enumerate(rows))
+    lines.extend([f"    default: o = {no}'bx;", "  endcase", "endmodule", ""])
+    return "\n".join(lines)
+
+
 def audit_switches(devices, nets, ports, logic, expected, inputs, raw, tb):
     ins, outs = logic["inputs"], logic["outputs"]
     ni, no = len(ins), len(outs)
@@ -73,9 +86,67 @@ def audit_switches(devices, nets, ports, logic, expected, inputs, raw, tb):
         return {"legacySwitchModels": 1}
     rtl = dict(schema=1, encoding="msb-first-case-v1", module="expected", inputs=ins, outputs=outs,
                branches=[dict(input=i, bits=bits) for i, bits in enumerate(expected)])
-    reference = [f"module expected(input [{ni-1}:0] i, output reg [{no-1}:0] o);", "  always @* case(i)"]
-    reference.extend(f"    {ni}'d{i}: o = {no}'b{bits};" for i, bits in enumerate(expected))
-    reference.extend([f"    default: o = {no}'bx;", "  endcase", "endmodule", ""])
     require({"rtl.json", "reference.v"} <= inputs.keys() and raw(inputs["rtl.json"]) == encode(rtl).encode() and
-            raw(inputs["reference.v"]) == "\n".join(reference).encode(), "wrong reference RTL")
+            raw(inputs["reference.v"]) == reference_model(ni, no, expected).encode(), "wrong reference RTL")
     return {"referenceModels": 1}
+
+
+def conduction(ports, devices, logic, reports):
+    """Solve bidirectional conducting components without relying on the simulator or the formal model."""
+    require(logic.get("method") == "bidirectional-static-switch-v1" and
+            logic.keys() == {"method", "inputs", "outputs", "rows"}, "unexpected switch analysis")
+    usage = Counter(n for m in devices for n in m[2:5])
+    issues = {f"DANGLING:{net}" for net, degree in usage.items() if degree == 1 and net not in ports}
+    for dev, kind, gate, source, drain, _, _ in devices:
+        if gate in (source, drain):
+            issues.add(f"GATE_CHANNEL_ALIAS:{dev}")
+        if any(ports.get(n) == "IN" for n in (source, drain)):
+            issues.add(f"INPUT_DRIVEN:{dev}")
+        if ("GND" if kind == "P" else "VDD") in (source, drain):
+            issues.add(f"INCORRECT_RAIL:{dev}")
+
+    observed = {m[2] for m in devices} | set(logic["outputs"])
+    for row in logic["rows"]:
+        word = row["input"]
+        drivers = dict(GND="0", VDD="1") | dict(zip(logic["inputs"], word, strict=True))
+        known = drivers.copy()
+        while True:
+            # Add channels only when their controlling voltage is known. A crossing
+            # or a disconnected internal node supplies no voltage.
+            edges = defaultdict(list)
+            for _, kind, gate, source, drain, _, _ in devices:
+                if known.get(gate) == ("0" if kind == "P" else "1"):
+                    edges[source].append(drain)
+                    edges[drain].append(source)
+            conflicts, visited, new = [], set(), {}
+            for origin in drivers:
+                if origin in visited:
+                    continue
+                group, stack = {origin}, [origin]
+                while stack:
+                    for net in edges[stack.pop()]:
+                        if net not in group:
+                            group.add(net)
+                            stack.append(net)
+                visited.update(group)
+                values = {drivers[net] for net in group if net in drivers}
+                if len(values) > 1:
+                    conflicts.append(group)
+                else:
+                    new.update(dict.fromkeys(group - known.keys(), values.pop()))
+            known.update(new)
+            if conflicts or not new:
+                break
+        output = "".join(known.get(n, "z") for n in logic["outputs"])
+        # A conflict is attached to one representative of its component. Neither
+        # discovery order nor the choice of a particular disjoint-set root is contractual.
+        labels = {s.removeprefix("CONTENTION:") for s in row["violations"] if s.startswith("CONTENTION:")}
+        require(len(labels) == len(conflicts) and all(len(group & labels) == 1 for group in conflicts),
+                "incorrect conflicting supply component")
+        problems = sorted([f"CONTENTION:{n}" for n in labels] +
+                          [f"FLOATING:{n}" for n in observed - known.keys()])
+        require(row == dict(input=word, output=output, violations=problems), "incorrect MOS conduction result")
+        issues.update(f"{word}:{v}" for v in problems)
+    require(reports["truth"] == encode(logic).encode() and reports["erc"] == encode(sorted(issues)).encode(),
+            "truth or ERC report disagrees with native conduction")
+    return len(logic["rows"])

@@ -135,6 +135,7 @@ def audit_cmos(evidence, raw, wave=None):
     counts = collections.Counter()
     if not any(item["status"] in ("PASS", "FAIL") for item in checks.values()):
         return counts
+    witness = None
     models = {c["configuration"].get("model") for name,c in checks.items()
               if name in {"properties", "partition-equivalence", "equivalence"} and c["status"] in {"PASS","FAIL"}}
     require(len(models) <= 1 and models <= {None, "static-cmos-rails-v2"}, "formal models disagree")
@@ -246,7 +247,7 @@ def audit_cmos(evidence, raw, wave=None):
                             part["outbits"] == {"o": list(range(no)), "drive_fault": [0]} and
                             part["crossbits"] == {} and part["name"] in ("dut.drive_fault", "dut.o") and
                             f"equivalence of partition {part['name']}" in log, "incomplete EQY boundary")
-    counts.update(audit_schematic(evidence, raw, logic, expected))
+    counts.update(audit_schematic(evidence, raw, logic, expected, witness))
     counts.update(audit_layout(evidence, raw))
     counts.update(audit_analog(evidence, raw, wave or raw, logic, expected))
     return counts

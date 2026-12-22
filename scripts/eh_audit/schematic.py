@@ -6,7 +6,8 @@ import hashlib
 import re
 
 from .common import ELECTRIC, decode, require
-from .switches import audit_function, audit_switches
+from .formal import audit_formal
+from .switches import audit_function, audit_switches, conduction
 
 ID = r"[A-Za-z][A-Za-z0-9_]{0,47}"
 COORD = r"-?[0-9]{1,6}(?:\.[0-9]{1,6})?"
@@ -222,7 +223,7 @@ def verify_export(data, root, cells):
     require(end is None and not blocks, "missing or incomplete SPICE subcircuit")
 
 
-def audit_schematic(evidence, raw, logic, expected):
+def audit_schematic(evidence, raw, logic, expected, witness=None):
     checks = {c["name"]: c for c in evidence["checks"]}
     inputs = evidence["inputs"]
     if checks["reopen"]["status"] != "PASS" or checks["structure"]["status"] != "PASS":
@@ -296,4 +297,7 @@ def audit_schematic(evidence, raw, logic, expected):
         require(outputs.get("switches.v") == inputs["switches.v"] and "tb.v" in outputs, "missing switch simulation")
         tb = raw(outputs["tb.v"])
     result.update(audit_switches(devices, nets, root.ports, logic, expected, inputs, raw, tb))
+    reports = {key: raw(artifacts(key)[key + ".json"]) for key in ("truth", "erc")}
+    result["conductionVectors"] = conduction(root.ports, devices, logic, reports)
+    result.update(audit_formal(devices, nets, logic, expected, spec["gate"], contract, checks, raw, witness))
     return result

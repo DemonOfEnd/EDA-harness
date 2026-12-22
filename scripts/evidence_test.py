@@ -224,23 +224,99 @@ def verify(work, existing=False):
         else:
             raise AssertionError("Undetected NCC contradiction in shared Electric log")
         assert attempts == 88
+        reject(bad, "erc", "erc.json", lambda b: b.replace(b"MN0", b"MP0"))
+        reject(bad, "erc", "erc.json", lambda b: b.replace(b"FLOATING:Y", b"CONTENTION:Y"))
+        reject(bad, "truth", "truth.json", lambda b: b.replace(b'"output":"z"', b'"output":"1"'))
+        reject(bad, None, "logic.json", lambda b: b.replace(b"FLOATING:Y", b"FLOATING:A"))
+        reject(good, "equivalence", "proof.v", lambda b: b.replace(b"~i[0]", b" i[0]"))
+        reject(good, "equivalence", "proof.v", lambda b: b.replace(b"l3 = (i[0]", b"l3 = (~i[0]"))
+        reject(good, "equivalence", "proof.v", lambda b: b.replace(b"(o[0] == l3)", b"(o[0] == 1'b0)"))
+        reject(good, "equivalence", "proof.v", lambda b: b.replace(b".o(a)", b".o(b)"))
+        reject(good, "partition-equivalence", "actual.v", lambda b: b.replace(b"~i[0]", b" i[0]"))
+        reject(good, "partition-equivalence", "expected.v", lambda b: b.replace(b"drive_fault = 1'b0", b"drive_fault = 1'b1"))
+        reject(good, "partition-equivalence", "verify.eqy", lambda b: b.replace(b"group o drive_fault", b"group o"))
+        reject(good, "partition-equivalence", "verify.eqy", lambda b: b.replace(b"actual.v", b"expected.v"))
+        reject(good, "properties", "proof.v", lambda b: b.replace(b"== (~i[0])", b"== (i[0])"))
+        reject(good, "properties", "proof.v", lambda b: b.replace(b".o(observed)", b".o()"))
+        reject(good, "properties", "verify.sby", lambda b: b.replace(b"depth 2", b"depth 1"))
+        reject(good, "properties", "verify.sby", lambda b: b.replace(b"mode prove", b"mode cover"))
+
+        # The new witness is syntactically valid and the observation is changed to agree with it.
+        for wire, value in (("i", "0"), ("logic_fault", "1")):
+            altered = copy.deepcopy(bad)
+            sat = next(c for c in altered["checks"] if c["name"] == "equivalence")
+            ref = next(x for x in sat["artifacts"] if x["name"] == "witness.json")
+            witness = json.loads(inspector.raw(ref["blob"]["hash"]))
+            entry = next(s for s in witness["signal"] if s["name"] == wire)
+            assert entry["wave"] != value + "4"
+            sat["observation"] = sat["observation"].replace(f"{wire}={entry['wave'][0]}", f"{wire}={value}")
+            entry["wave"] = value + "4"
+            data = json.dumps(witness).encode()
+            key = hashlib.sha256(data).hexdigest()
+            ref["blob"] = dict(hash=key, bytes=len(data))
+            try:
+                audit_cmos(altered, lambda h: data if h == key else inspector.raw(h))
+            except ValueError:
+                attempts += 1
+            else:
+                raise AssertionError(f"Undetected fabricated SAT witness for {wire}")
+        assert attempts == 106
+        assert before["conductionVectors"] == before["waveformVectors"] == 2*before["proofs"]
+        assert before["directedVectors"] == before["conductionVectors"]
         assert before["layoutReports"] == 2 and before["gdsRectangles"] == 200
     assert inspect_store(work,"STANDARD") == before
     print(f"Verified SIGN_OFF and rejected {attempts} altered records without changing the store")
+
+
+def presets(work, existing):
+    """Exercise all standard functions through the public MCP interface with a fixed resource policy."""
+    functions = ("INV", "BUFFER", "NAND2", "NOR2", "AND2", "OR2", "XOR2", "XNOR2", "MUX2", "HALF_ADDER", "FULL_ADDER")
+    if not existing:
+        work.mkdir(parents=True, exist_ok=True)
+        assert not (work / "harness.sqlite").exists(), "use an empty workspace or --verify-existing"
+        limits = work / "limits.json"
+        with limits.open("x") as stream:
+            json.dump(dict(cpus=1, memoryMiB=1024, diskMiB=2048, processes=8, taskSeconds=300,
+                           processSeconds=90, outputBytes=2097152, strictOsLimits=False), stream)
+        with Client(work, ["--limits", str(limits), "--minimum-publish-mode", "STANDARD"]) as c:
+            for gate in functions:
+                project = gate.lower()
+                c.call("project_open", project=project)
+                created = c.call("design_create", project=project, name="unit", gate=gate,
+                                 layout=True, idempotencyKey="create")
+                base = created["publication"]["revision"]
+                report = c.call("verify", project=project, revision=base, mode="SIGN_OFF")
+                assert report["accepted"] and report["revision"] == base and len(report["required"]) == 16, report
+                assert c.call("project_state", project=project)["head"]["revision"] == base
+                print(gate, "SIGN_OFF", report["proof"], flush=True)
+    stats = inspect_store(work, "STANDARD")
+    assert set(stats["heads"]) == {g.lower() for g in functions}
+    assert stats["revisions"] == len(functions) and stats["proofs"] == stats["accepted"] == 2*len(functions)
+    assert stats["conductionVectors"] == stats["directedVectors"] == stats["waveformVectors"] == 96
+    assert stats["layoutReports"] == stats["nativeSchematics"] == stats["railProofs"] == stats["proofs"]
+    assert stats["outcomes"] == {"PASS": len(functions)*(11 + 16)}
+    print(json.dumps({k: v for k, v in stats.items() if k != "heads"}, sort_keys=True))
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--workspace", type=Path)
     parser.add_argument("--verify-existing", action="store_true")
+    parser.add_argument("--all-presets", action="store_true", help="run full SIGN_OFF for all 11 built-in functions")
     args = parser.parse_args()
+
+    def run(work):
+        if args.all_presets:
+            presets(work, args.verify_existing)
+        else:
+            if not args.verify_existing:
+                create(work)
+            verify(work, args.verify_existing)
+
     if args.workspace:
-        if not args.verify_existing:
-            create(args.workspace.resolve())
-        verify(args.workspace.resolve(), args.verify_existing)
+        run(args.workspace.resolve())
     else:
         if args.verify_existing:
             parser.error("--verify-existing requires a workspace")
-        with tempfile.TemporaryDirectory(dir=ROOT/".work",prefix="evidence-") as directory:
-            create(Path(directory))
-            verify(Path(directory))
+        with tempfile.TemporaryDirectory(dir=ROOT/".work", prefix="evidence-") as directory:
+            run(Path(directory))
