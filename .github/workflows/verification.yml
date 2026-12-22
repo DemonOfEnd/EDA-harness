@@ -9,7 +9,8 @@ permissions:
 
 concurrency:
   group: verification-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  # Let the active full build finish on main. Keep only the latest pending revision.
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   verify:
