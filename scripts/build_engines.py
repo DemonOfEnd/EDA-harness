@@ -115,6 +115,7 @@ def main():
     parser.add_argument("--offline", action="store_true", help="Require existing verified inputs and disable Bazel repository downloads")
     parser.add_argument("--bazel-timeout", type=int, metavar="SECONDS",
                         help="Limit the OpenROAD Bazel invocation, including analysis and cache lookups")
+    parser.add_argument("--no-bazel-disk-cache", action="store_true", help="Disable duplicate Bazel action storage for cold CI builds")
     parser.add_argument("--check-only", action="store_true", help="Validate and securely unpack all archives without building")
     parser.add_argument("--prefix", default="eda", help="Name of a dedicated installation directory inside .work")
     args = parser.parse_args()
@@ -230,7 +231,7 @@ def main():
                 "--loading_phase_threads=1", "--local_resources=cpu=1", "--local_resources=memory=2500",
                 "--remote_cache=",
                 "--experimental_remote_downloader=", "--noremote_upload_local_results",
-                f"--disk_cache={disk_cache}", f"--repository_cache={repo_cache}",
+                ("--disk_cache=" if args.no_bazel_disk_cache else f"--disk_cache={disk_cache}"), f"--repository_cache={repo_cache}",
                 f"--repo_env=HOME={private_home}", f"--repo_env=TMPDIR={temp}", f"--action_env=TMPDIR={action_tmp}",
                 "--config=no-werror", *(["--repository_disable_download"] if args.offline else []))
             program = road / "bazel-bin/openroad/openroad"
