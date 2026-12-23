@@ -40,11 +40,24 @@ jobs:
           java-version: "17"
           overwrite-settings: false
 
+      - name: Reclaim runner disk for cold OpenROAD build
+        run: |
+          df -h
+          df -i
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost
+          sudo apt-get clean
+          df -h
+          df -i
+
       - name: Verify and prepare local engines
         run: |
           python3 scripts/fetch.py electric
           python3 scripts/digital_tools.py
-          python3 scripts/build_engines.py ngspice sta openroad
+          trap 'df -h; df -i; du -h -d 2 .work 2>/dev/null | sort -h | tail -30 || true' EXIT
+          python3 scripts/build_engines.py ngspice sta
+          df -h
+          python3 scripts/build_engines.py --no-bazel-disk-cache openroad
+          df -h
           echo "EH_TEST_TOOL_DIRS=$PWD/.work/digital/bin:$PWD/.work/eda/bin" >> "$GITHUB_ENV"
           echo "$PWD/.work/eda/bin" >> "$GITHUB_PATH"
           echo "$PWD/.work/digital/bin" >> "$GITHUB_PATH"
