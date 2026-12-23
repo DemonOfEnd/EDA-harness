@@ -69,6 +69,11 @@
     "b6560debbfff9dfb6a52b7aea6fce1465f737790fe4b99c0bb2c6059390c0dbb",
     "https://releases.bazel.build/9.3.2/release/bazel-9.3.2-darwin-x86_64"
   ],
+  "bazel-linux-x86_64": [
+    ".work/downloads/bazel-9.3.2-linux-x86_64",
+    "2e14c55c298752d71e8a0bbd762665ffce5966c9ad00ec5d1a8b82a58e7bfa06",
+    "https://releases.bazel.build/9.3.2/release/bazel-9.3.2-linux-x86_64"
+  ],
   "digital-darwin-arm64": [
     ".work/downloads/oss-cad-suite-darwin-arm64-20261201.tgz",
     "d7a5ed2d27435dded5058c435561d37926abc889ee6545bcae78f9d6dbcca1c7",
