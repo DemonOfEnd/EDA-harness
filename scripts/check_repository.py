@@ -51,7 +51,7 @@ ALLOWED = [
     "scripts/eh_audit/switches.py", "scripts/eh_audit/formal.py",
     "scripts/eh_audit/analog.py", "scripts/eh_audit/timing.py", "scripts/eh_audit/optimization.py",
     "scripts/dependencies.json", "scripts/digital_tools.py", ".github/workflows/verification.yml",
-    "README.md", "ARCHITECTURE.md", "CHANGELOG.md", "THIRD_PARTY_NOTICES.md",
+    "glama.json", "README.md", "ARCHITECTURE.md", "CHANGELOG.md", "THIRD_PARTY_NOTICES.md",
     "docs/adr/002-publication.md", "scripts/rail_faults_test.py", "benchmarks/rtl/t4.sv",
     "benchmarks/physical/tutorial.lef", "electric-worker/src/main/java/eh/electric/Worker.java",
     "storage/src/main/resources/schema.sql",
