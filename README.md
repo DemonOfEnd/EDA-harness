@@ -1,14 +1,14 @@
 # Engineering Harness
 
-Локальный MCP-сервер для работы с инженерными проектами из Codex и других клиентов. Клиент задаёт требования и выбирает действия. Сервер строит схему, запускает проверки и публикует ревизию только после получения обязательных подтверждений. Для этого не нужны ключ модели, облачный сервис или отдельный платный LLM API.
+A local MCP server for engineering projects in Codex and other clients. The client specifies requirements and selects actions. The server builds circuits, runs checks, and publishes revisions only after obtaining the required verification evidence. No model API key, cloud service, or separate paid LLM API is required.
 
-Основной маршрут создаёт комбинационные КМОП-схемы в Electric VLSI. Поддерживаются 11 встроенных функций и [полные таблицы](docs/verification/tables.md) с 1–4 входами и 1–3 выходами. Доступны редактирование транзисторов, иерархия, JELIB, генерация layout, GDSII, SPICE, расчёт задержки, мощности и площади. Для [тепловых сетей](docs/specifications/thermal.md) есть отдельный модуль с двумя решателями. [VLSI-Bench](docs/benchmarks/vlsi.md) проверяет встроенные RTL-проекты от логических элементов до учебной SoC.
+The primary workflow creates combinational CMOS circuits in Electric VLSI. It supports 11 built-in functions and [complete truth tables](docs/verification/tables.md) with 1–4 inputs and 1–3 outputs. Features include transistor editing, hierarchy, JELIB, layout generation, GDSII, SPICE, and delay, power, and area estimation. A separate module provides two solvers for [thermal networks](docs/specifications/thermal.md). [VLSI-Bench](docs/benchmarks/vlsi.md) verifies built-in RTL projects ranging from logic gates to an educational SoC.
 
-## Первый запуск
+## Getting started
 
-Нужны JDK 17 с настроенным `JAVA_HOME`, Python 3.11+ с `tarfile.data_filter`, Git и curl. Команды рассчитаны на POSIX, запуск из корня проекта без пробелов в пути. Скрипт цифровых инструментов поддерживает macOS и Linux на x86_64 и arm64. Оставьте минимум 7 ГиБ для распаковки комплекта и дополнительное место для Gradle и результатов.
+Requirements: JDK 17 with `JAVA_HOME` configured, Python 3.11+ with `tarfile.data_filter`, Git, and curl. The commands assume a POSIX environment and must be run from the project root, with no spaces in its path. The digital tools script supports macOS and Linux on x86_64 and arm64. Allow at least 7 GiB for extracting the tool bundle, plus additional space for Gradle and results.
 
-Следующие команды получают внешние файлы и сверяют их с закреплёнными SHA-256. Архив Electric находится в `vendor/electric`, остальные зависимости и кэши остаются в рабочем каталоге. Установка в систему не требуется.
+The following commands download external files and verify them against pinned SHA-256 checksums. The Electric archive is stored in `vendor/electric`; other dependencies and caches remain in the working directory. System-wide installation is not required.
 
 ```sh
 export GRADLE_USER_HOME="$PWD/.work/gradle"
@@ -21,7 +21,7 @@ export PATH="$EH_TEST_TOOL_DIRS:$PATH"
 python3 scripts/distribution_test.py
 ```
 
-Проверьте сервер без подключения модели. Для каждого запуска используйте отдельное пустое хранилище.
+Verify the server without connecting a model. Use a separate, empty workspace for each run.
 
 ```sh
 RUN=$(mktemp -d "$PWD/.work/first-XXXXXXXX")
@@ -29,28 +29,28 @@ python3 scripts/protocol_test.py --workspace "$RUN"
 python3 scripts/verify_store.py "$RUN" --minimum STANDARD
 ```
 
-Первый сценарий открывает `inverter`, создаёт INV, сохраняет JELIB и читает его в другой JVM. Затем Icarus и Yosys проверяют схему. Сценарий изменяет ширину pMOS, проверяет конфликт, восстанавливает контрольную точку и импортирует исходный файл в `mirror`. В `$RUN/exports` останутся `design.jelib`, `design.spi` и `switches.v`. Итоговый аудит должен подтвердить три публикации в `inverter` и одну в `mirror`.
+The first scenario opens `inverter`, creates an INV gate, saves JELIB, and reads it in another JVM. Icarus and Yosys then verify the circuit. The scenario changes the pMOS width, checks for a conflict, restores a checkpoint, and imports the original file into `mirror`. The files `design.jelib`, `design.spi`, and `switches.v` remain in `$RUN/exports`. The final audit must confirm three publications in `inverter` and one in `mirror`.
 
-## Подключение к Codex
+## Connecting to Codex
 
 ```sh
 python3 scripts/codex_config.py --workspace "$PWD/.work/designs"
 python3 scripts/codex_probe.py
 ```
 
-Первая команда печатает TOML для проверки оператором. Вторая использует установленный Codex CLI и временную конфигурацию для реального вызова MCP без запуска модели. Пользовательская конфигурация не изменяется. [Инструкция подключения](docs/operations/codex.md) описывает параметры запуска и проверку доступности.
+The first command prints TOML for operator review. The second uses the installed Codex CLI and a temporary configuration to make an actual MCP call without running a model. The user's configuration is not modified. The [connection guide](docs/operations/codex.md) describes startup parameters and availability checks.
 
-Для первого проекта вызовите `engine_capabilities`, затем `project_open` с аргументом `{"project":"demo"}`. В пустом проекте передайте `design_create` следующие аргументы.
+For your first project, call `engine_capabilities`, then `project_open` with the argument `{"project":"demo"}`. In the empty project, call `design_create` with the following arguments.
 
 ```json
 {"project":"demo","name":"inv","gate":"INV","idempotencyKey":"initial","mode":"STANDARD"}
 ```
 
-Проверьте `verification.accepted`. Сохраните `publication.revision` для следующего изменения и `publication.proof` для `evidence_read` или `project_context`. Повтор того же запроса с тем же ключом возвращает исходный результат. Для другого изменения нужен новый ключ и актуальный `base`. [Справочник MCP](docs/protocols/mcp.md) содержит схемы операций, очередь и коды ошибок.
+Check `verification.accepted`. Save `publication.revision` for the next modification and `publication.proof` for `evidence_read` or `project_context`. Repeating the same request with the same key returns the original result. A different modification requires a new key and the current `base`. The [MCP reference](docs/protocols/mcp.md) documents operation schemas, the queue, and error codes.
 
-## Полная проверка
+## Full verification
 
-Для аналогового расчёта и статического временного анализа нужны ngspice и OpenSTA. Требования к компиляторам и автономной установке описаны в [руководстве по движкам](docs/operations/engines.md).
+Analog simulation and static timing analysis require ngspice and OpenSTA. Compiler requirements and standalone installation are described in the [engine guide](docs/operations/engines.md).
 
 ```sh
 python3 scripts/build_engines.py ngspice sta
@@ -65,14 +65,14 @@ python3 scripts/evidence_test.py --all-presets
 python3 scripts/bench_test.py T1 T2 T3 T4 T5 T6 T7
 ```
 
-Для `python3 scripts/bench_test.py PHYSICAL` требуется также OpenROAD. [Сценарий CI](.github/workflows/verification.yml) перечисляет остальные проверки. [Методика измерений](docs/benchmarks/performance.md) описывает тест графа, JMH и длительную нагрузку. Десятичасовой тест запускается отдельно.
+Running `python3 scripts/bench_test.py PHYSICAL` also requires OpenROAD. The [CI workflow](.github/workflows/verification.yml) lists the remaining checks. The [performance methodology](docs/benchmarks/performance.md) describes graph testing, JMH, and sustained workload testing. The ten-hour endurance test is run separately.
 
-## Условия применения
+## Scope and limitations
 
-- `QUICK` проверяет структуру и статическую логику. `STANDARD` добавляет моделирование ключей и SAT. `RESEARCH` требует также переходного процесса и трёх модельных точек. `SIGN_OFF` проверяет неизменяемую опубликованную схему с layout, включая DRC, NCC, GDSII, STA, EQY и SBY. [Границы методов](docs/verification/cmos.md) и [формат доказательств](docs/verification/evidence.md) определяют, что означает успешный результат.
-- Используются учебные модели. Промышленный PDK, сертификация для производства и универсальный импорт произвольного HDL или библиотек Electric не входят в этот профиль.
-- Рабочее хранилище принадлежит одному серверу. Ограничения процессов и ресурсов кооперативные. Для обработки недоверенных проектов нужна изоляция средствами ОС. См. [безопасность](docs/operations/security.md), [лимиты](docs/operations/resources.md) и [восстановление](docs/operations/recovery.md).
+- `QUICK` checks structure and static logic. `STANDARD` adds switch-level simulation and SAT. `RESEARCH` also requires transient analysis and three model points. `SIGN_OFF` verifies an immutable published circuit with layout, including DRC, NCC, GDSII, STA, EQY, and SBY. The [method limitations](docs/verification/cmos.md) and [evidence format](docs/verification/evidence.md) define what constitutes a successful result.
+- Educational models are used. Industrial PDKs, manufacturing certification, and universal import of arbitrary HDL or Electric libraries are outside the scope of this profile.
+- Each workspace belongs to a single server. Process and resource limits are cooperative. Processing untrusted projects requires OS-level isolation. See [security](docs/operations/security.md), [resource limits](docs/operations/resources.md), and [recovery](docs/operations/recovery.md).
 
-## Документация проекта
+## Project documentation
 
-[Архитектура](ARCHITECTURE.md) · [План](MASTER_PLAN.md) · [Результаты проверок](DEVELOPMENT_STATUS.md) · [Изменения](CHANGELOG.md) · [Состав Git](docs/operations/source-control.md) · [Лицензия](LICENSE) · [Сторонние компоненты](THIRD_PARTY_NOTICES.md)
+[Architecture](ARCHITECTURE.md) · [Roadmap](MASTER_PLAN.md) · [Verification results](DEVELOPMENT_STATUS.md) · [Changelog](CHANGELOG.md) · [Source control scope](docs/operations/source-control.md) · [License](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.md)
